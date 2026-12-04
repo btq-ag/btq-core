@@ -78,3 +78,13 @@ PYTHONPATH=test/functional python3 doc-btq/testing/verify_migration_leaf_vector.
 ```
 
 These checks exercise the derivation and wire encodings using BTQ's transaction and P2MR test helpers. The live wallet test belongs with implementation. It should back up and restore a wallet, recover the funded address, publish a commitment, and mine the reveal after the commitment matures. Node tests should also reject malformed witnesses, records on the wrong branch, and spends that violate the earliest-record or maturity rules.
+
+## Related descriptor-wallet reproduction
+
+[Issue #354](https://github.com/btq-ag/btq-core/issues/354) describes BTQ Core's existing descriptor-wallet ML-DSA derivation. The [standalone reproduction](testing/verify_descriptor_mldsa_derivation.py) uses a disposable descriptor in a temporary regtest wallet. It calls `getnewdilithiumaddress` and `getdilithiumpubkey` and verifies the SHA-256 fingerprints of the two 2,592-byte public keys at indices 0 and 1. The expected fingerprints were computed with Python's HMAC independently of the wallet, then with the release's low-level seeded ML-DSA-87 key generation.
+
+Run from the repository root with the directory containing `btqd` and `btq-cli`. The reference run used the [v0.6.0 testnet Linux release](https://github.com/btq-ag/btq-core/releases/tag/v0.6.0-testnet). The `linux-x86_64.zip` SHA-256 digest was `8074c27e9004525f424225cb4f2cc2263c5c253479a8aba5dab909296fa2aab8`.
+
+```sh
+python3 doc-btq/testing/verify_descriptor_mldsa_derivation.py /path/to/binaries
+```
