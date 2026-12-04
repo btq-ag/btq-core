@@ -18,6 +18,7 @@
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
+#include <crypto/dilithium_key.h>
 #include <external_signer.h>
 #include <hash.h>
 #include <interfaces/chain.h>
@@ -4000,11 +4001,10 @@ static uint256 DilithiumRootIV()
     return Hash(tag);
 }
 
-bool CWallet::InstallDilithiumRoot()
+bool CWallet::StoreDilithiumRoot(const CKeyingMaterial& root)
 {
     AssertLockHeld(cs_wallet);
-    CKeyingMaterial root(32);
-    GetStrongRandBytes(root);
+    if (root.size() != 32) return false;
     WalletBatch batch(GetDatabase());
     if (IsCrypted()) {
         if (vMasterKey.size() != WALLET_CRYPTO_KEY_SIZE) return false;
@@ -4018,9 +4018,40 @@ bool CWallet::InstallDilithiumRoot()
         memory_cleanse(plain.data(), plain.size());
         m_dilithium_root_crypted.clear();
     }
-    m_dilithium_root = std::move(root);
+    m_dilithium_root = root;
     m_dilithium_root_cached = true;
     return true;
+}
+
+bool CWallet::InstallDilithiumRoot()
+{
+    AssertLockHeld(cs_wallet);
+    CKeyingMaterial root(32);
+    GetStrongRandBytes(root);
+    return StoreDilithiumRoot(root);
+}
+
+util::Result<void> CWallet::ImportDilithiumRoot(const CKeyingMaterial& root)
+{
+    AssertLockHeld(cs_wallet);
+    if (root.size() != 32) {
+        return util::Error{_("Dilithium root must be 32 bytes")};
+    }
+    if (HasDilithiumRoot()) {
+        const auto existing = GetDilithiumRoot();
+        if (!existing || existing->size() != 32) {
+            return util::Error{_("Dilithium wallet root is unavailable")};
+        }
+        const bool same = dilithium_internal::TimingSafeEqual(existing->data(), root.data(), 32);
+        if (!same) {
+            return util::Error{_("Dilithium root does not match the root already in this wallet")};
+        }
+        return {};
+    }
+    if (!StoreDilithiumRoot(root)) {
+        return util::Error{_("Could not store Dilithium wallet root")};
+    }
+    return {};
 }
 
 bool CWallet::HasDilithiumRoot() const

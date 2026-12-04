@@ -13,6 +13,7 @@
 #include <script/descriptor.h>
 #include <script/script.h>
 #include <script/solver.h>
+#include <support/cleanse.h>
 #include <sync.h>
 #include <uint256.h>
 #include <util/bip32.h>
@@ -1823,6 +1824,7 @@ RPCHelpMan importdescriptors()
                                     },
                                     {"internal", RPCArg::Type::BOOL, RPCArg::Default{false}, "Whether matching outputs should be treated as not incoming payments (e.g. change)"},
                                     {"label", RPCArg::Type::STR, RPCArg::Default{""}, "Label to assign to the address, only allowed with internal=false. Disabled for ranged descriptors"},
+                                    {"dilithium_root", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "32-byte Dilithium root from a private listdescriptors result. Stored before this descriptor is imported. Repeat the same value on every request in the batch."},
                                 },
                             },
                         },
@@ -1883,6 +1885,17 @@ RPCHelpMan importdescriptors()
     {
         LOCK(pwallet->cs_wallet);
         EnsureWalletIsUnlocked(*pwallet);
+
+        for (const UniValue& request : requests.getValues()) {
+            if (!request.exists("dilithium_root")) continue;
+            std::vector<unsigned char> bytes = ParseHex(request["dilithium_root"].get_str());
+            CKeyingMaterial root(bytes.begin(), bytes.end());
+            if (!bytes.empty()) memory_cleanse(bytes.data(), bytes.size());
+            auto imported_root = pwallet->ImportDilithiumRoot(root);
+            if (!imported_root) {
+                throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(imported_root).original);
+            }
+        }
 
         CHECK_NONFATAL(pwallet->chain().findBlock(pwallet->GetLastBlockHash(), FoundBlock().time(lowest_timestamp).mtpTime(now)));
 
@@ -1959,12 +1972,15 @@ RPCHelpMan listdescriptors()
 {
     return RPCHelpMan{
         "listdescriptors",
-        "\nList descriptors imported into a descriptor-enabled wallet.\n",
+        "\nList descriptors imported into a descriptor-enabled wallet.\n"
+        "A private listing of a wallet that has a Dilithium root includes that root as dilithium_root.\n"
+        "The descriptor strings do not contain it. Pass it back to importdescriptors to recover Dilithium keys.\n",
         {
             {"private", RPCArg::Type::BOOL, RPCArg::Default{false}, "Show private descriptors."}
         },
         RPCResult{RPCResult::Type::OBJ, "", "", {
             {RPCResult::Type::STR, "wallet_name", "Name of wallet this operation was performed on"},
+            {RPCResult::Type::STR_HEX, "dilithium_root", /*optional=*/true, "32-byte Dilithium root. Returned only for a private listing of a wallet that has one."},
             {RPCResult::Type::ARR, "descriptors", "Array of descriptor objects (sorted by descriptor string representation)",
             {
                 {RPCResult::Type::OBJ, "", "", {
@@ -2061,6 +2077,12 @@ RPCHelpMan listdescriptors()
 
     UniValue response(UniValue::VOBJ);
     response.pushKV("wallet_name", wallet->GetName());
+    if (priv) {
+        const auto root = wallet->GetDilithiumRoot();
+        if (root && root->size() == 32) {
+            response.pushKV("dilithium_root", HexStr(*root));
+        }
+    }
     response.pushKV("descriptors", descriptors);
 
     return response;
