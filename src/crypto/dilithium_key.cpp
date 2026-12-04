@@ -66,6 +66,27 @@ bool CDilithiumKey::MakeNewKey()
     return true;
 }
 
+void DescriptorDilithiumSeed(Span<const unsigned char> secret, const uint256& desc_id, int32_t index, unsigned char type_byte, bool independent_root, Span<unsigned char> out32)
+{
+    assert(out32.size() == BTQ_DILITHIUM_SEED_SIZE);
+    // Both labels are 21 bytes. The historical label is the one already used
+    // by descriptor wallets; do not edit it.
+    static const unsigned char legacy_domain[] = {'D','i','l','i','t','h','i','u','m',' ','d','e','s','c',' ','s','e','c','r','e','t'};
+    static const unsigned char root_domain[] = {'D','i','l','i','t','h','i','u','m',' ','w','a','l','l','e','t',' ','r','o','o','t'};
+    const unsigned char* domain = independent_root ? root_domain : legacy_domain;
+    const size_t domain_len = independent_root ? sizeof(root_domain) : sizeof(legacy_domain);
+    CHMAC_SHA512 hmac(domain, domain_len);
+    hmac.Write(secret.data(), secret.size());
+    hmac.Write(desc_id.begin(), desc_id.size());
+    const uint32_t idx_be = htobe32(static_cast<uint32_t>(index));
+    hmac.Write(reinterpret_cast<const unsigned char*>(&idx_be), sizeof(idx_be));
+    hmac.Write(&type_byte, 1);
+    unsigned char digest[64];
+    hmac.Finalize(digest);
+    std::memcpy(out32.data(), digest, BTQ_DILITHIUM_SEED_SIZE);
+    memory_cleanse(digest, sizeof(digest));
+}
+
 bool CDilithiumKey::GenerateFromEntropy(Span<const unsigned char> entropy)
 {
     // We require exactly 32 bytes: this is the SEEDBYTES the Dilithium ref

@@ -24,6 +24,8 @@
 #endif
 #include <wallet/wallet.h>
 
+#include <support/cleanse.h>
+
 #include <atomic>
 #include <optional>
 #include <string>
@@ -68,6 +70,8 @@ const std::string DILITHIUM_KEY{"dilithiumkey"};
 const std::string DILITHIUM_CRYPTED_KEY{"dilithiumckey"};
 const std::string DILITHIUM_KEYMETA{"dilithiumkeymeta"};
 const std::string DILITHIUM_DESC_INDEX{"dilithiumdescindex"};
+const std::string DILITHIUM_ROOT{"dilithiumroot"};
+const std::string DILITHIUM_ROOT_CRYPTED{"dilithiumrootckey"};
 
 const std::unordered_set<std::string> LEGACY_TYPES{CRYPTED_KEY, CSCRIPT, DEFAULTKEY, HDCHAIN, KEYMETA, KEY, OLD_KEY, POOL, WATCHMETA, WATCHS};
 } // namespace DBKeys
@@ -312,6 +316,18 @@ bool WalletBatch::WriteDescriptor(const uint256& desc_id, const WalletDescriptor
 bool WalletBatch::WriteDilithiumDescriptorIndex(const uint256& desc_id, int32_t index)
 {
     return WriteIC(std::make_pair(DBKeys::DILITHIUM_DESC_INDEX, desc_id), index);
+}
+
+bool WalletBatch::WriteDilithiumRoot(const std::vector<unsigned char>& root)
+{
+    EraseIC(DBKeys::DILITHIUM_ROOT_CRYPTED);
+    return WriteIC(DBKeys::DILITHIUM_ROOT, root);
+}
+
+bool WalletBatch::WriteCryptedDilithiumRoot(const std::vector<unsigned char>& crypted)
+{
+    EraseIC(DBKeys::DILITHIUM_ROOT);
+    return WriteIC(DBKeys::DILITHIUM_ROOT_CRYPTED, crypted);
 }
 
 bool WalletBatch::WriteDescriptorDerivedCache(const CExtPubKey& xpub, const uint256& desc_id, uint32_t key_exp_index, uint32_t der_index)
@@ -662,6 +678,32 @@ static DBErrors LoadWalletFlags(CWallet* pwallet, DatabaseBatch& batch) EXCLUSIV
             pwallet->WalletLogPrintf("Error reading wallet database: Unknown non-tolerable wallet flags found\n");
             return DBErrors::TOO_NEW;
         }
+    }
+    return DBErrors::LOAD_OK;
+}
+
+static DBErrors LoadDilithiumRoot(CWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
+{
+    AssertLockHeld(pwallet->cs_wallet);
+    std::vector<unsigned char> plain;
+    if (batch.Read(DBKeys::DILITHIUM_ROOT, plain)) {
+        if (plain.size() != 32) {
+            pwallet->WalletLogPrintf("Error reading wallet database: Dilithium root has the wrong size\n");
+            if (!plain.empty()) memory_cleanse(plain.data(), plain.size());
+            return DBErrors::CORRUPT;
+        }
+        pwallet->LoadDilithiumRoot(plain, /*crypted=*/false);
+        memory_cleanse(plain.data(), plain.size());
+    }
+    std::vector<unsigned char> crypted;
+    if (batch.Read(DBKeys::DILITHIUM_ROOT_CRYPTED, crypted)) {
+        if (crypted.empty()) {
+            pwallet->WalletLogPrintf("Error reading wallet database: encrypted Dilithium root is empty\n");
+            return DBErrors::CORRUPT;
+        }
+        // An encrypted record wins. A plaintext record beside it is leftover
+        // from encryption and must not be used.
+        pwallet->LoadDilithiumRoot(crypted, /*crypted=*/true);
     }
     return DBErrors::LOAD_OK;
 }
@@ -1440,6 +1482,7 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
         // Load wallet flags, so they are known when processing other records.
         // The FLAGS key is absent during wallet creation.
         if ((result = LoadWalletFlags(pwallet, *m_batch)) != DBErrors::LOAD_OK) return result;
+        if ((result = LoadDilithiumRoot(pwallet, *m_batch)) != DBErrors::LOAD_OK) return result;
 
 #ifndef ENABLE_EXTERNAL_SIGNER
         if (pwallet->IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER)) {

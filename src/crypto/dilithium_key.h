@@ -53,6 +53,15 @@ namespace DilithiumConstants {
 
 class CDilithiumPubKey; // Forward declaration
 
+/** First 32 bytes of the descriptor Dilithium HMAC.
+ *  `independent_root` false is the historical domain, whose secret input is
+ *  the descriptor secp256k1 private key. `independent_root` true is the
+ *  wallet-root domain. `out32` must be 32 bytes. The type byte stays
+ *  OutputType::DILITHIUM_LEGACY (4) for both domains so existing keys that
+ *  still use the historical domain are unchanged.
+ */
+void DescriptorDilithiumSeed(Span<const unsigned char> secret, const uint256& desc_id, int32_t index, unsigned char type_byte, bool independent_root, Span<unsigned char> out32);
+
 /** An encapsulated Dilithium private key. */
 class CDilithiumKey
 {

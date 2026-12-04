@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <crypto/dilithium_key.h>
-#include <crypto/hmac_sha512.h>
 #include <hash.h>
 #include <key_io.h>
 #include <logging.h>
@@ -2496,25 +2495,28 @@ util::Result<CDilithiumKey> DescriptorScriptPubKeyMan::DeriveDilithiumKeyAtIndex
         return util::Error{_("Error: Descriptor private key is invalid for Dilithium key generation")};
     }
 
-    // Deterministic Dilithium key from private descriptor material + descriptor identity + index.
-    static const unsigned char desc_ctx[] = {'D','i','l','i','t','h','i','u','m',' ','d','e','s','c',' ','s','e','c','r','e','t'};
-    CHMAC_SHA512 hmac(desc_ctx, sizeof(desc_ctx));
-    hmac.Write(descriptor_key.begin(), descriptor_key.size());
+    // The secp256k1 key is a presence check. It is seed material only for
+    // wallets that have no Dilithium root record. New wallets HMAC a separate
+    // 32-byte root under a different label. The type byte
+    // stays DILITHIUM_LEGACY: keys derived before P2MR had its own OutputType
+    // committed to that byte, and changing it would orphan them.
+    const CWallet& wallet = static_cast<const CWallet&>(m_storage);
     const uint256 desc_id = GetID();
-    hmac.Write(desc_id.begin(), desc_id.size());
-    const uint32_t idx_be = htobe32(static_cast<uint32_t>(index));
-    hmac.Write(reinterpret_cast<const unsigned char*>(&idx_be), sizeof(idx_be));
-    // Retained for backwards compatibility of the derivation: keys generated
-    // before P2MR became its own OutputType committed to DILITHIUM_LEGACY here,
-    // and changing the byte would silently orphan every key already derived.
     const unsigned char type_byte = static_cast<unsigned char>(OutputType::DILITHIUM_LEGACY);
-    hmac.Write(&type_byte, 1);
-    unsigned char I[64];
-    hmac.Finalize(I);
+    unsigned char seed[BTQ_DILITHIUM_SEED_SIZE];
+    if (wallet.HasDilithiumRoot()) {
+        const auto root = wallet.GetDilithiumRoot();
+        if (!root || root->size() != BTQ_DILITHIUM_SEED_SIZE) {
+            return util::Error{_("Error: Dilithium wallet root is unavailable")};
+        }
+        DescriptorDilithiumSeed(Span<const unsigned char>{root->data(), root->size()}, desc_id, index, type_byte, /*independent_root=*/true, seed);
+    } else {
+        DescriptorDilithiumSeed(Span<const unsigned char>{descriptor_key.begin(), descriptor_key.size()}, desc_id, index, type_byte, /*independent_root=*/false, seed);
+    }
 
     CDilithiumKey dilithium_key;
-    const bool ok = dilithium_key.GenerateFromEntropy(Span{I}.first(BTQ_DILITHIUM_SEED_SIZE));
-    memory_cleanse(I, sizeof(I));
+    const bool ok = dilithium_key.GenerateFromEntropy(Span<const unsigned char>{seed, BTQ_DILITHIUM_SEED_SIZE});
+    memory_cleanse(seed, sizeof(seed));
     if (!ok) {
         return util::Error{_("Error: Failed to generate Dilithium key")};
     }

@@ -24,6 +24,7 @@
 #include <interfaces/wallet.h>
 #include <kernel/chain.h>
 #include <kernel/mempool_removal_reason.h>
+#include <hash.h>
 #include <key.h>
 #include <key_io.h>
 #include <logging.h>
@@ -41,6 +42,7 @@
 #include <script/signingprovider.h>
 #include <script/solver.h>
 #include <serialize.h>
+#include <support/cleanse.h>
 #include <span.h>
 #include <streams.h>
 #include <support/allocators/secure.h>
@@ -3780,6 +3782,13 @@ bool CWallet::Lock()
             memory_cleanse(vMasterKey.data(), vMasterKey.size() * sizeof(decltype(vMasterKey)::value_type));
             vMasterKey.clear();
         }
+        if (!m_dilithium_root_crypted.empty()) {
+            if (!m_dilithium_root.empty()) {
+                memory_cleanse(m_dilithium_root.data(), m_dilithium_root.size());
+                m_dilithium_root.clear();
+            }
+            m_dilithium_root_cached = false;
+        }
     }
 
     NotifyStatusChanged(this);
@@ -3986,9 +3995,82 @@ void CWallet::LoadDescriptorScriptPubKeyMan(uint256 id, WalletDescriptor& desc)
     }
 }
 
+static uint256 DilithiumRootIV()
+{
+    const std::string tag{"dilithium wallet root"};
+    return Hash(tag);
+}
+
+bool CWallet::InstallDilithiumRoot()
+{
+    AssertLockHeld(cs_wallet);
+    CKeyingMaterial root(32);
+    GetStrongRandBytes(root);
+    WalletBatch batch(GetDatabase());
+    if (IsCrypted()) {
+        if (vMasterKey.size() != WALLET_CRYPTO_KEY_SIZE) return false;
+        std::vector<unsigned char> cipher;
+        if (!EncryptSecret(vMasterKey, root, DilithiumRootIV(), cipher)) return false;
+        if (!batch.WriteCryptedDilithiumRoot(cipher)) return false;
+        m_dilithium_root_crypted = std::move(cipher);
+    } else {
+        std::vector<unsigned char> plain(root.begin(), root.end());
+        if (!batch.WriteDilithiumRoot(plain)) return false;
+        memory_cleanse(plain.data(), plain.size());
+        m_dilithium_root_crypted.clear();
+    }
+    m_dilithium_root = std::move(root);
+    m_dilithium_root_cached = true;
+    return true;
+}
+
+bool CWallet::HasDilithiumRoot() const
+{
+    LOCK(cs_wallet);
+    return m_dilithium_root_cached || !m_dilithium_root_crypted.empty();
+}
+
+std::optional<CKeyingMaterial> CWallet::GetDilithiumRoot() const
+{
+    LOCK(cs_wallet);
+    if (m_dilithium_root_cached && m_dilithium_root.size() == 32) {
+        return m_dilithium_root;
+    }
+    if (m_dilithium_root_crypted.empty() || vMasterKey.empty()) {
+        return std::nullopt;
+    }
+    CKeyingMaterial plain;
+    if (!DecryptSecret(vMasterKey, m_dilithium_root_crypted, DilithiumRootIV(), plain) || plain.size() != 32) {
+        return std::nullopt;
+    }
+    m_dilithium_root = plain;
+    m_dilithium_root_cached = true;
+    return m_dilithium_root;
+}
+
+void CWallet::LoadDilithiumRoot(const std::vector<unsigned char>& bytes, bool crypted)
+{
+    AssertLockHeld(cs_wallet);
+    if (crypted) {
+        m_dilithium_root_crypted = bytes;
+        if (!m_dilithium_root.empty()) {
+            memory_cleanse(m_dilithium_root.data(), m_dilithium_root.size());
+            m_dilithium_root.clear();
+        }
+        m_dilithium_root_cached = false;
+        return;
+    }
+    m_dilithium_root.assign(bytes.begin(), bytes.end());
+    m_dilithium_root_cached = m_dilithium_root.size() == 32;
+    m_dilithium_root_crypted.clear();
+}
+
 void CWallet::SetupDescriptorScriptPubKeyMans(const CExtKey& master_key)
 {
     AssertLockHeld(cs_wallet);
+    if (!InstallDilithiumRoot()) {
+        throw std::runtime_error(std::string(__func__) + ": Could not store Dilithium wallet root");
+    }
 
     for (bool internal : {false, true}) {
         for (OutputType t : OUTPUT_TYPES) {
@@ -4035,6 +4117,9 @@ void CWallet::SetupDescriptorScriptPubKeyMans()
 
         SetupDescriptorScriptPubKeyMans(master_key);
     } else {
+        if (!InstallDilithiumRoot()) {
+            throw std::runtime_error(std::string(__func__) + ": Could not store Dilithium wallet root");
+        }
         ExternalSigner signer = ExternalSignerScriptPubKeyMan::GetExternalSigner();
 
         // TODO: add account parameter

@@ -95,6 +95,8 @@ extern const std::string DILITHIUM_KEY;
 extern const std::string DILITHIUM_CRYPTED_KEY;
 extern const std::string DILITHIUM_KEYMETA;
 extern const std::string DILITHIUM_DESC_INDEX;
+extern const std::string DILITHIUM_ROOT;
+extern const std::string DILITHIUM_ROOT_CRYPTED;
 
 // Keys in this set pertain only to the legacy wallet (LegacyScriptPubKeyMan) and are removed during migration from legacy to descriptors.
 extern const std::unordered_set<std::string> LEGACY_TYPES;
@@ -276,6 +278,10 @@ public:
     bool WriteDescriptorCacheItems(const uint256& desc_id, const DescriptorCache& cache);
     //! Persist the next index of a descriptor manager's Dilithium key sequence.
     bool WriteDilithiumDescriptorIndex(const uint256& desc_id, int32_t index);
+    //! Plaintext 32-byte Dilithium root. Erases any encrypted copy.
+    bool WriteDilithiumRoot(const std::vector<unsigned char>& root);
+    //! Encrypted Dilithium root. Erases any plaintext copy.
+    bool WriteCryptedDilithiumRoot(const std::vector<unsigned char>& crypted);
 
     bool WriteLockedUTXO(const COutPoint& output);
     bool EraseLockedUTXO(const COutPoint& output);
