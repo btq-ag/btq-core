@@ -784,13 +784,14 @@ BOOST_AUTO_TEST_CASE(descriptor_dilithium_root_is_independent_of_secp_key)
     auto* manager = dynamic_cast<DescriptorScriptPubKeyMan*>(wallet.GetScriptPubKeyMan(OutputType::LEGACY, /*internal=*/false));
     BOOST_REQUIRE(manager);
     const uint256 desc_id = manager->GetID();
-    CKey secp_key;
-    {
-        LOCK(manager->cs_desc_man);
-        const auto keys = manager->GetKeys();
-        BOOST_REQUIRE_EQUAL(keys.size(), 1);
-        secp_key = keys.begin()->second;
-    }
+    std::string desc_priv;
+    BOOST_REQUIRE(manager->GetDescriptorString(desc_priv, /*priv=*/true));
+    FlatSigningProvider provider;
+    std::string desc_error;
+    const auto parsed = Parse(desc_priv, provider, desc_error);
+    BOOST_REQUIRE_MESSAGE(parsed, desc_error);
+    BOOST_REQUIRE_EQUAL(provider.keys.size(), 1);
+    const CKey secp_key = provider.keys.begin()->second;
     const auto derived = manager->GetDilithiumKeyForIndex(0);
     BOOST_REQUIRE(derived);
 

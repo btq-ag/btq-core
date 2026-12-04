@@ -19,12 +19,12 @@
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
 #include <external_signer.h>
+#include <hash.h>
 #include <interfaces/chain.h>
 #include <interfaces/handler.h>
 #include <interfaces/wallet.h>
 #include <kernel/chain.h>
 #include <kernel/mempool_removal_reason.h>
-#include <hash.h>
 #include <key.h>
 #include <key_io.h>
 #include <logging.h>
@@ -42,7 +42,6 @@
 #include <script/signingprovider.h>
 #include <script/solver.h>
 #include <serialize.h>
-#include <support/cleanse.h>
 #include <span.h>
 #include <streams.h>
 #include <support/allocators/secure.h>

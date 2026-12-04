@@ -10,6 +10,7 @@
 #include <protocol.h>
 #include <script/script.h>
 #include <serialize.h>
+#include <support/cleanse.h>
 #include <sync.h>
 #include <util/bip32.h>
 #include <util/check.h>
@@ -23,8 +24,6 @@
 #include <wallet/sqlite.h>
 #endif
 #include <wallet/wallet.h>
-
-#include <support/cleanse.h>
 
 #include <atomic>
 #include <optional>
