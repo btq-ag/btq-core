@@ -119,13 +119,17 @@ class WalletP2MRBackupTest(BTQTestFramework):
         self.log.info("Seed recovery rebuilds the single-leaf addresses and not the other trees")
         node.createwallet(wallet_name="shapes_seed", blank=True, descriptors=True)
         seed = node.get_wallet_rpc("shapes_seed")
+        listed = source.listdescriptors(True)
+        assert "dilithium_root" in listed
+        assert "dilithium_root" not in source.listdescriptors()
         requests = []
-        for desc in source.listdescriptors(True)["descriptors"]:
+        for desc in listed["descriptors"]:
             req = {
                 "desc": desc["desc"],
                 "timestamp": "now",
                 "internal": desc["internal"],
                 "active": desc["active"],
+                "dilithium_root": listed["dilithium_root"],
             }
             # listdescriptors can report next_index one past the inclusive
             # range end once the keypool has been topped up. importdescriptors

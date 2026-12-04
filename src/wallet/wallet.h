@@ -431,6 +431,16 @@ private:
     // ScriptPubKeyMan::GetID. In many cases it will be the hash of an internal structure
     std::map<uint256, std::unique_ptr<ScriptPubKeyMan>> m_spk_managers;
 
+    /** 32-byte Dilithium root, independent of every descriptor secp256k1 key.
+     *  Cached is false and the ciphertext is empty on wallets created before
+     *  this record; those keep the historical HMAC of the descriptor key.
+     */
+    bool StoreDilithiumRoot(const CKeyingMaterial& root) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool InstallDilithiumRoot() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    mutable CKeyingMaterial m_dilithium_root GUARDED_BY(cs_wallet);
+    mutable bool m_dilithium_root_cached GUARDED_BY(cs_wallet){false};
+    std::vector<unsigned char> m_dilithium_root_crypted GUARDED_BY(cs_wallet);
+
     /**
      * Cached IsMine results for scripts this wallet can spend.
      * ISMINE_NO is not stored: it goes stale when a later derivation makes the
@@ -1000,6 +1010,15 @@ public:
     bool WithEncryptionKey(std::function<bool (const CKeyingMaterial&)> cb) const override;
     bool HasEncryptionKeys() const override;
     bool HaveDilithiumKeyAnywhere(const CKeyID& keyid) const override;
+
+    /** True when a Dilithium root record is stored, plaintext or encrypted. */
+    bool HasDilithiumRoot() const;
+    /** Decrypted root. nullopt when the wallet has none, is locked, or decryption fails. */
+    std::optional<CKeyingMaterial> GetDilithiumRoot() const;
+    /** Used by LoadWallet. `crypted` true replaces any plaintext root just loaded. */
+    void LoadDilithiumRoot(const std::vector<unsigned char>& bytes, bool crypted) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    /** Store a root supplied with a private descriptor import. A different root already in the wallet is rejected. */
+    util::Result<void> ImportDilithiumRoot(const CKeyingMaterial& root) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     /** Get last block processed height */
     int GetLastBlockHeight() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)

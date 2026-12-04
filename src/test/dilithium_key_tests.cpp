@@ -400,4 +400,35 @@ BOOST_AUTO_TEST_CASE(dilithium_extkey_equality_secret_fields)
     BOOST_CHECK(!(a == b));
 }
 
+BOOST_AUTO_TEST_CASE(descriptor_dilithium_seed_vectors)
+{
+    // HMAC-SHA512 vectors. secret is bytes 1..32, desc id is bytes 0..31,
+    // index is 0, type byte is 4 (OutputType::DILITHIUM_LEGACY).
+    std::array<unsigned char, 32> secret{};
+    for (size_t i = 0; i < secret.size(); ++i) {
+        secret[i] = static_cast<unsigned char>(i + 1);
+    }
+    uint256 desc_id;
+    for (size_t i = 0; i < 32; ++i) {
+        desc_id.begin()[i] = static_cast<unsigned char>(i);
+    }
+    const auto expect = [](Span<const unsigned char> got, const char* hex) {
+        const auto expected = ParseHex(hex);
+        BOOST_REQUIRE_EQUAL(got.size(), expected.size());
+        BOOST_CHECK(std::equal(got.begin(), got.end(), expected.begin()));
+    };
+    std::array<unsigned char, 32> out{};
+    DescriptorDilithiumSeed(secret, desc_id, 0, 4, /*independent_root=*/false, out);
+    expect(out, "9c665989547047f552a3608f9dd026f16e4a4e335b678ff907a8e84c5d770a3b");
+    // Same secret, other domain: the secp256k1 key is not reused as the root.
+    DescriptorDilithiumSeed(secret, desc_id, 0, 4, /*independent_root=*/true, out);
+    expect(out, "9f7a58ed199a9b7d10d36518591af2418cff97361c2acb21aa1b29a3a1a6f9c2");
+    std::array<unsigned char, 32> root{};
+    for (size_t i = 0; i < root.size(); ++i) {
+        root[i] = static_cast<unsigned char>(i + 32);
+    }
+    DescriptorDilithiumSeed(root, desc_id, 0, 4, /*independent_root=*/true, out);
+    expect(out, "955b837f2639df8daea43dbd00361c5fe44fa4edbde4163465964c75840a54ed");
+}
+
 BOOST_AUTO_TEST_SUITE_END()

@@ -10,6 +10,7 @@
 #include <clientversion.h>
 #include <consensus/amount.h>
 #include <crypto/dilithium_key.h>
+#include <support/cleanse.h>
 #include <hash.h>
 #include <outputtype.h>
 #include <primitives/transaction.h>
@@ -770,6 +771,104 @@ BOOST_AUTO_TEST_CASE(descriptor_dilithium_key_write_failure_drops_memory)
             }
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(descriptor_dilithium_root_is_independent_of_secp_key)
+{
+    CWallet wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    LOCK(wallet.cs_wallet);
+    wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+    wallet.SetupDescriptorScriptPubKeyMans();
+    BOOST_CHECK(wallet.HasDilithiumRoot());
+
+    auto* manager = dynamic_cast<DescriptorScriptPubKeyMan*>(wallet.GetScriptPubKeyMan(OutputType::LEGACY, /*internal=*/false));
+    BOOST_REQUIRE(manager);
+    const uint256 desc_id = manager->GetID();
+    std::string desc_priv;
+    BOOST_REQUIRE(manager->GetDescriptorString(desc_priv, /*priv=*/true));
+    FlatSigningProvider provider;
+    std::string desc_error;
+    const auto parsed = Parse(desc_priv, provider, desc_error);
+    BOOST_REQUIRE_MESSAGE(parsed, desc_error);
+    BOOST_REQUIRE_EQUAL(provider.keys.size(), 1);
+    const CKey secp_key = provider.keys.begin()->second;
+    const auto derived = manager->GetDilithiumKeyForIndex(0);
+    BOOST_REQUIRE(derived);
+
+    unsigned char legacy_seed[32];
+    DescriptorDilithiumSeed(Span<const unsigned char>{secp_key.begin(), secp_key.size()}, desc_id, 0,
+                            static_cast<unsigned char>(OutputType::DILITHIUM_LEGACY), /*independent_root=*/false, legacy_seed);
+    CDilithiumKey legacy_key;
+    BOOST_REQUIRE(legacy_key.GenerateFromEntropy(Span<const unsigned char>{legacy_seed, 32}));
+    memory_cleanse(legacy_seed, sizeof(legacy_seed));
+    const auto derived_id = CKeyID{derived->GetPubKey().GetID()};
+    const auto legacy_id = CKeyID{legacy_key.GetPubKey().GetID()};
+    BOOST_CHECK(derived_id != legacy_id);
+
+    CWallet reloaded(m_node.chain.get(), "", CreateMockableWalletDatabase(GetMockableDatabase(wallet).m_records));
+    BOOST_CHECK_EQUAL(reloaded.LoadWallet(), DBErrors::LOAD_OK);
+    BOOST_CHECK(reloaded.HasDilithiumRoot());
+    auto* reloaded_manager = dynamic_cast<DescriptorScriptPubKeyMan*>(reloaded.GetScriptPubKeyMan(OutputType::LEGACY, /*internal=*/false));
+    BOOST_REQUIRE(reloaded_manager);
+    const auto reloaded_key = reloaded_manager->GetDilithiumKeyForIndex(0);
+    BOOST_REQUIRE(reloaded_key);
+    BOOST_CHECK(CKeyID{reloaded_key->GetPubKey().GetID()} == derived_id);
+
+    // A wallet file from before the root record keeps the historical derivation.
+    MockableData legacy_records = GetMockableDatabase(wallet).m_records;
+    DataStream root_db_key{};
+    root_db_key << DBKeys::DILITHIUM_ROOT;
+    BOOST_CHECK(legacy_records.erase(SerializeData{root_db_key.begin(), root_db_key.end()}) == 1);
+    CWallet historical(m_node.chain.get(), "", CreateMockableWalletDatabase(legacy_records));
+    BOOST_CHECK_EQUAL(historical.LoadWallet(), DBErrors::LOAD_OK);
+    BOOST_CHECK(!historical.HasDilithiumRoot());
+    auto* historical_manager = dynamic_cast<DescriptorScriptPubKeyMan*>(historical.GetScriptPubKeyMan(OutputType::LEGACY, /*internal=*/false));
+    BOOST_REQUIRE(historical_manager);
+    const auto historical_key = historical_manager->GetDilithiumKeyForIndex(0);
+    BOOST_REQUIRE(historical_key);
+    BOOST_CHECK(CKeyID{historical_key->GetPubKey().GetID()} == legacy_id);
+}
+
+BOOST_AUTO_TEST_CASE(descriptor_dilithium_root_is_encrypted_with_the_wallet)
+{
+    CWallet wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    {
+        LOCK(wallet.cs_wallet);
+        wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        wallet.SetupDescriptorScriptPubKeyMans();
+    }
+    BOOST_REQUIRE(wallet.EncryptWallet("test-passphrase"));
+    DataStream plain_db_key{};
+    plain_db_key << DBKeys::DILITHIUM_ROOT;
+    DataStream crypted_db_key{};
+    crypted_db_key << DBKeys::DILITHIUM_ROOT_CRYPTED;
+    const auto& records = GetMockableDatabase(wallet).m_records;
+    BOOST_CHECK(records.count(SerializeData{plain_db_key.begin(), plain_db_key.end()}) == 0);
+    BOOST_CHECK(records.count(SerializeData{crypted_db_key.begin(), crypted_db_key.end()}) == 1);
+
+    BOOST_REQUIRE(wallet.Unlock("test-passphrase"));
+    auto* manager = dynamic_cast<DescriptorScriptPubKeyMan*>(wallet.GetScriptPubKeyMan(OutputType::LEGACY, /*internal=*/false));
+    BOOST_REQUIRE(manager);
+    const auto unlocked = manager->GetDilithiumKeyForIndex(0);
+    BOOST_REQUIRE(unlocked);
+    const auto unlocked_id = CKeyID{unlocked->GetPubKey().GetID()};
+    BOOST_CHECK(wallet.Lock());
+    BOOST_CHECK(!manager->GetDilithiumKeyForIndex(0));
+    BOOST_REQUIRE(wallet.Unlock("test-passphrase"));
+    const auto again = manager->GetDilithiumKeyForIndex(0);
+    BOOST_REQUIRE(again);
+    BOOST_CHECK(CKeyID{again->GetPubKey().GetID()} == unlocked_id);
+
+    CWallet loaded(m_node.chain.get(), "", CreateMockableWalletDatabase(GetMockableDatabase(wallet).m_records));
+    BOOST_CHECK_EQUAL(loaded.LoadWallet(), DBErrors::LOAD_OK);
+    BOOST_CHECK(loaded.HasDilithiumRoot());
+    auto* loaded_manager = dynamic_cast<DescriptorScriptPubKeyMan*>(loaded.GetScriptPubKeyMan(OutputType::LEGACY, /*internal=*/false));
+    BOOST_REQUIRE(loaded_manager);
+    BOOST_CHECK(!loaded_manager->GetDilithiumKeyForIndex(0));
+    BOOST_REQUIRE(loaded.Unlock("test-passphrase"));
+    const auto recovered = loaded_manager->GetDilithiumKeyForIndex(0);
+    BOOST_REQUIRE(recovered);
+    BOOST_CHECK(CKeyID{recovered->GetPubKey().GetID()} == unlocked_id);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
