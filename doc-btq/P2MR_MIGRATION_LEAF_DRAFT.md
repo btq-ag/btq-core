@@ -6,7 +6,7 @@ This draft gives reviewers of [#353](https://github.com/btq-ag/btq-core/issues/3
 
 Generate an independent 32-byte wallet root secret with a cryptographically secure random number generator. [#354](https://github.com/btq-ag/btq-core/issues/354) tracks the wallet root and migration from the existing descriptor key derivation. An independent root can feed both signing and recovery derivations with distinct purpose labels. The wallet keeps the root and the derived recovery secrets out of public descriptors, watch-only exports, and PSBTs.
 
-Derive the 32-byte recovery secret `r` with [RFC 5869 HKDF](https://www.rfc-editor.org/rfc/rfc5869) using HMAC-SHA-512. The input keying material is the wallet root. The salt is the ASCII string `BTQ/migration-recovery/v1`, without a terminator. Concatenate the following fields in order for the HKDF info.
+Derive the 32-byte recovery secret `r` with [RFC 5869 HKDF](https://www.rfc-editor.org/rfc/rfc5869) using HMAC-SHA-512. The wallet root supplies the entropy for the derived secrets. The public, versioned salt is the ASCII string `BTQ/migration-recovery/v1`, without a terminator. Concatenate the following fields in order for the HKDF info.
 
 | Field | Encoding |
 | --- | --- |
@@ -14,6 +14,10 @@ Derive the 32-byte recovery secret `r` with [RFC 5869 HKDF](https://www.rfc-edit
 | Policy ID | 32 bytes sampled from a cryptographically secure random number generator once per account and address policy under this root. |
 | Branch | One byte. `00` for receive and `01` for change. Other values are reserved. |
 | Address index | Four bytes, unsigned and big endian, in the range 0 through 2³¹ − 1. |
+
+HKDF works in two steps. **Extract** uses the salt as the HMAC key and the wallet root as the message, producing a 64-byte intermediate key. **Expand** uses that intermediate key as the HMAC key and `info || 0x01` as the message, where `0x01` is a single byte. The first 32 bytes of that output are `r`.
+
+The same root and address context reproduce the same `r` after restore. Changing the network or derivation path gives a separately derived secret. This derivation runs in the wallet. Nodes check the revealed `r` against the leaf commitment.
 
 Networks that share a genesis block with another network, including custom signets, need distinct network IDs defined before wallets can issue v1 addresses on them.
 
