@@ -1058,8 +1058,8 @@ public:
     void DeactivateScriptPubKeyMan(uint256 id, OutputType type, bool internal);
 
     //! Create new DescriptorScriptPubKeyMans and add them to the wallet
-    void SetupDescriptorScriptPubKeyMans(const CExtKey& master_key) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    void SetupDescriptorScriptPubKeyMans() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    void SetupDescriptorScriptPubKeyMans(const CExtKey& master_key, bool setup_dilithium_root = true) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    void SetupDescriptorScriptPubKeyMans(bool setup_dilithium_root = true) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     //! Independent post-quantum root secret for descriptor-wallet Dilithium derivation (issue #354).
     bool HasDilithiumRoot() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);

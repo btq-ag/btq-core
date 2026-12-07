@@ -24,6 +24,7 @@ Verifies:
 
 from decimal import Decimal
 import sqlite3
+import struct
 
 from test_framework.descriptors import descsum_create
 from test_framework.test_framework import BTQTestFramework
@@ -253,6 +254,51 @@ class WalletDilithiumRootTest(BTQTestFramework):
         assert_equal(res_b[0].get("error"), None)
         recovered_b = {row["address"] for row in leg_b.recoverdilithiumkeys(0, 3)}
         assert leg_addr0 in recovered_b
+
+        # Simulate a non-blank pre-fix descriptor wallet (no WALLET_FLAG_DILITHIUM_ROOT
+        # and no dilithiumroot record) and verify encryptwallet rotates classical
+        # descriptors without stamping mandatory WALLET_FLAG_DILITHIUM_ROOT or
+        # writing dilithiumcroot (preserves rollback compatibility with older releases).
+        WALLET_FLAG_DILITHIUM_ROOT = 1 << 38
+        node.createwallet(wallet_name="prefix_compat", descriptors=True)
+        pre_compat = node.get_wallet_rpc("prefix_compat")
+        descs_before = {d["desc"] for d in pre_compat.listdescriptors()["descriptors"]}
+        node.unloadwallet("prefix_compat")
+        compat_db = node.wallets_path / "prefix_compat" / "wallet.dat"
+        conn = sqlite3.connect(str(compat_db))
+        try:
+            conn.execute("DELETE FROM main WHERE key = ?", (b"\x0ddilithiumroot",))
+            (flags_bytes,) = conn.execute("SELECT value FROM main WHERE key = ?", (b"\x05flags",)).fetchone()
+            (flags_val,) = struct.unpack("<Q", flags_bytes)
+            assert flags_val & WALLET_FLAG_DILITHIUM_ROOT
+            conn.execute(
+                "UPDATE main SET value = ? WHERE key = ?",
+                (struct.pack("<Q", flags_val & ~WALLET_FLAG_DILITHIUM_ROOT), b"\x05flags"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        node.loadwallet("prefix_compat")
+        pre_compat = node.get_wallet_rpc("prefix_compat")
+        assert_raises_rpc_error(-4, "does not have an independent Dilithium root secret", pre_compat.getdilithiumroot)
+        pre_compat.encryptwallet("compat-pass")
+        node.unloadwallet("prefix_compat")
+
+        compat_rows = sqlite_keys(compat_db)
+        assert not any(b"dilithiumroot" in k for k, _ in compat_rows)
+        assert not any(b"dilithiumcroot" in k for k, _ in compat_rows)
+        flags_after = dict(compat_rows)[b"\x05flags"]
+        (flags_after_val,) = struct.unpack("<Q", flags_after)
+        assert_equal(flags_after_val & WALLET_FLAG_DILITHIUM_ROOT, 0)
+
+        node.loadwallet("prefix_compat")
+        pre_compat = node.get_wallet_rpc("prefix_compat")
+        pre_compat.walletpassphrase("compat-pass", 60)
+        descs_after = {d["desc"] for d in pre_compat.listdescriptors()["descriptors"]}
+        assert descs_after != descs_before
+        assert_raises_rpc_error(-4, "does not have an independent Dilithium root secret", pre_compat.getdilithiumroot)
+        assert pre_compat.getnewaddress("after_enc", "bech32")
 
         # Upgrading a pre-fix wallet via importdilithiumroot keeps old funds spendable
         # while deriving new keys from the independent PQ root.
