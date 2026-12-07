@@ -1108,10 +1108,12 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
     OutputType change_type = wallet.TransactionChangeType(coin_control.m_change_type ? *coin_control.m_change_type : wallet.m_default_change_type, vecSend, &coin_control);
     // A locked wallet cannot derive a Dilithium change key, and funding
     // (fundrawtransaction, walletcreatefundedpsbt) never required unlocking.
-    // When P2MR change came from the automatic rule (a quantum-safe recipient
-    // or preselected quantum-safe inputs, nothing explicit), fall back to the
-    // classical choice and say so, instead of failing the funding. Explicit
-    // requests (-changetype, change_type, quantum_only) still fail loudly.
+    // When P2MR change came only from a quantum-safe recipient, fall back to
+    // the classical choice and say so: no quantum-safe coin is downgraded.
+    // When preselected quantum-safe inputs asked for it, fail instead. Change
+    // from those inputs must not land on an ECDSA script (Quarkslab HIGH-22),
+    // and a funded-but-unsigned transaction would carry it there. Explicit
+    // requests (-changetype, change_type, change address, quantum_only) win.
     if (change_type == OutputType::P2MR && wallet.IsLocked() &&
         !coin_control.m_change_type && !wallet.m_default_change_type &&
         !wallet.IsWalletFlagSet(WALLET_FLAG_QUANTUM_ONLY)) {
@@ -1123,6 +1125,10 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
                 continue;
             }
             classical_recipients.push_back(recipient);
+        }
+        if (std::get_if<CNoDestination>(&coin_control.destChange) &&
+            wallet.TransactionChangeType(std::nullopt, classical_recipients, &coin_control) == OutputType::P2MR) {
+            return util::Error{_("Spending quantum-safe inputs needs a P2MR change address, but the wallet is locked. Unlock the wallet, set a change address, or pass change_type.")};
         }
         change_type = wallet.TransactionChangeType(std::nullopt, classical_recipients);
         wallet.WalletLogPrintf("Wallet is locked; quantum-safe change needs an unlocked wallet. Using classical change. Unlock the wallet or pass change_type to control this.\n");
@@ -1298,11 +1304,12 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
                         std::holds_alternative<DilithiumPKHash>(input_dest));
             });
         if (selected_p2mr && wallet.IsLocked()) {
-            // Deriving a Dilithium change key needs the unlocked wallet, and
-            // funding paths (fundrawtransaction, walletcreatefundedpsbt)
-            // never required unlocking. Keep the change classical and say
-            // so, instead of failing the funding.
-            wallet.WalletLogPrintf("Wallet is locked; quantum-safe inputs get classical change. Unlock the wallet or pass change_type to control this.\n");
+            // Deriving a Dilithium change key needs the unlocked wallet.
+            // Funding never required unlocking, but classical change from
+            // quantum-safe inputs is the HIGH-22 leak, so refuse rather than
+            // fall back. The caller can unlock, pass change_type, or set a
+            // change address.
+            return util::Error{_("Spending quantum-safe inputs needs a P2MR change address, but the wallet is locked. Unlock the wallet, set a change address, or pass change_type.")};
         } else if (selected_p2mr) {
             // Viability must be judged against the P2MR output, not the
             // classical prototype the selection used: P2MR dust is higher
@@ -1323,6 +1330,13 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
                 // quantum-safe balance behind.
                 change_amount = 0;
             } else {
+                // Hand the classical reservation back before minting P2MR
+                // change. Descriptor ReturnDestination only undoes the most
+                // recent next_index; minting must not run first.
+                if (!reserved_script.empty()) {
+                    reservedest.ReturnDestination();
+                    reserved_script.clear();
+                }
                 ReserveDestination p2mr_reservedest(&wallet, OutputType::P2MR);
                 auto p2mr_dest = p2mr_reservedest.GetReservedDestination(true);
                 if (!p2mr_dest) {
@@ -1338,6 +1352,7 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
                 if (change_amount - fee_delta >= p2mr_min_viable) {
                     scriptChange = p2mr_script;
                     change_amount -= fee_delta;
+                    p2mr_reservedest.KeepDestination();
                 } else {
                     // Sub-viable for P2MR: drop to fees rather than leave it
                     // classical. The minted key stays internal and unused.

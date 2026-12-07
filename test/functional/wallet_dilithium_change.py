@@ -156,43 +156,51 @@ class WalletDilithiumChangeTest(BTQTestFramework):
         watch_change = node.decodepsbt(psbt["psbt"])["tx"]["vout"][psbt["changepos"]]
         assert_equal(watch_change["scriptPubKey"]["type"], "witness_v1_taproot")
 
-        self.log.info("A locked wallet keeps classical change instead of failing to fund")
-        node.createwallet(wallet_name="locked", descriptors=True)
+        self.log.info("A locked wallet refuses to fund classical change from P2MR inputs")
+        # Funding never needed the passphrase, but a P2MR change key is derived
+        # from it. Silently falling back to classical change would move the
+        # remainder of a quantum-safe coin onto an ECDSA script and sign it
+        # later, so funding has to fail instead.
+        node.createwallet(wallet_name="locked", descriptors=True, passphrase="pass")
         locked = node.get_wallet_rpc("locked")
-        locked_p2mr = locked.getnewaddress(address_type="p2mr")
-        funding.sendtoaddress(locked_p2mr, Decimal("5"))
+        locked.walletpassphrase("pass", 60)
+        funding.sendtoaddress(locked.getnewdilithiumaddress()["address"], Decimal("5"))
+        locked_classical = locked.getnewaddress(address_type="bech32m")
+        funding.sendtoaddress(locked_classical, Decimal("3"))
         self.generate(node, 1, sync_fun=self.no_op)
-        locked.encryptwallet("pass")
-        locked_utxo = next(u for u in locked.listunspent() if u["address"] == locked_p2mr)
-        classical_out = [{funding.getnewaddress(address_type="bech32m"): Decimal("1")}]
-        # While locked, deriving a Dilithium change key is impossible; the
-        # funding must still work and the change stays classical.
-        psbt = locked.walletcreatefundedpsbt(
-            inputs=[{"txid": locked_utxo["txid"], "vout": locked_utxo["vout"]}],
-            outputs=classical_out,
-            options={"add_inputs": False},
+        locked.walletlock()
+        classical_out = [{funding.getnewaddress(address_type="bech32m"): Decimal("4")}]
+        p2mr_utxo = next(u for u in locked.listunspent() if u["address"] != locked_classical)
+        classical_utxo = next(u for u in locked.listunspent() if u["address"] == locked_classical)
+        # Auto-selected: only the P2MR coin covers 4 BTQ.
+        assert_raises_rpc_error(
+            -4, "wallet is locked",
+            locked.walletcreatefundedpsbt, [], classical_out,
         )
-        locked_change = node.decodepsbt(psbt["psbt"])["tx"]["vout"][psbt["changepos"]]
-        assert locked_change["scriptPubKey"]["type"] != "witness_v2_p2mr"
-        # Paying a P2MR recipient while locked used to fail the funding: the
-        # change type followed the recipient and minting it needs the seed.
-        # Same fallback as the input case.
-        p2mr_out = [{funding.getnewaddress(address_type="p2mr"): Decimal("1")}]
-        psbt = locked.walletcreatefundedpsbt(
-            inputs=[{"txid": locked_utxo["txid"], "vout": locked_utxo["vout"]}],
-            outputs=p2mr_out,
-            options={"add_inputs": False},
+        # Preselected P2MR input.
+        assert_raises_rpc_error(
+            -4, "wallet is locked",
+            locked.walletcreatefundedpsbt,
+            [{"txid": p2mr_utxo["txid"], "vout": p2mr_utxo["vout"]}], classical_out, 0, {"add_inputs": False},
         )
-        locked_p2mr_change = node.decodepsbt(psbt["psbt"])["tx"]["vout"][psbt["changepos"]]
-        assert locked_p2mr_change["scriptPubKey"]["type"] != "witness_v2_p2mr"
-        # Unlocked, the same funding returns quantum-safe change.
-        locked.walletpassphrase("pass", 600)
-        psbt = locked.walletcreatefundedpsbt(
-            inputs=[{"txid": locked_utxo["txid"], "vout": locked_utxo["vout"]}],
-            outputs=classical_out,
-            options={"add_inputs": False},
+        # An explicit change_type or change address is the caller's decision.
+        funded = locked.walletcreatefundedpsbt([], classical_out, 0, {"change_type": "bech32m"})
+        explicit = node.decodepsbt(funded["psbt"])["tx"]["vout"][funded["changepos"]]
+        assert_equal(explicit["scriptPubKey"]["type"], "witness_v1_taproot")
+        funded = locked.walletcreatefundedpsbt([], classical_out, 0, {"changeAddress": locked.getrawchangeaddress("bech32")})
+        assert_equal(node.decodepsbt(funded["psbt"])["tx"]["vout"][funded["changepos"]]["scriptPubKey"]["type"], "witness_v0_keyhash")
+        # A P2MR recipient paid from a classical coin still falls back to
+        # classical change while locked: nothing quantum-safe is downgraded.
+        funded = locked.walletcreatefundedpsbt(
+            [{"txid": classical_utxo["txid"], "vout": classical_utxo["vout"]}],
+            [{sender.getnewdilithiumaddress()["address"]: Decimal("1")}], 0, {"add_inputs": False},
         )
-        unlocked_change = node.decodepsbt(psbt["psbt"])["tx"]["vout"][psbt["changepos"]]
+        recipient_only = node.decodepsbt(funded["psbt"])["tx"]["vout"][funded["changepos"]]
+        assert recipient_only["scriptPubKey"]["type"] != "witness_v2_p2mr"
+        # Unlocked, the same funding gets P2MR change.
+        locked.walletpassphrase("pass", 60)
+        funded = locked.walletcreatefundedpsbt([], classical_out)
+        unlocked_change = node.decodepsbt(funded["psbt"])["tx"]["vout"][funded["changepos"]]
         assert_equal(unlocked_change["scriptPubKey"]["type"], "witness_v2_p2mr")
 
         self.log.info("Swapped change is sized against P2MR viability, not classical")
