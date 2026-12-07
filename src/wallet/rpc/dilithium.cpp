@@ -4,6 +4,7 @@
 
 #include <rpc/dilithium.h>
 
+#include <chainparams.h>
 #include <outputtype.h>
 #include <wallet/p2mr.h>
 #include <wallet/rpc/util.h>
@@ -11,6 +12,8 @@
 #include <wallet/wallet.h>
 #include <wallet/walletdb.h>
 #include <crypto/dilithium_key.h>
+#include <crypto/dilithium_wrapper.h>
+#include <support/cleanse.h>
 #include <key_io.h>
 #include <script/dilithium_leaf.h>
 #include <script/script.h>
@@ -194,9 +197,10 @@ RPCHelpMan recoverdilithiumkeys()
     return RPCHelpMan{"recoverdilithiumkeys",
         "\nDerive the Dilithium keys at the given index range of this wallet's deterministic\n"
         "Dilithium key sequence and add any that are missing, each with its single-leaf\n"
-        "P2MR receive destination. Older wallets shared the sequence counter with ECDSA\n"
-        "address derivation, which left Dilithium keys at scattered indexes; this scans a\n"
-        "past or ahead range and recovers them. Descriptor wallets only.\n"
+        "P2MR receive destination. Descriptor wallets with an independent post-quantum root\n"
+        "derive keys from that root (see getdilithiumroot / importdilithiumroot) rather than\n"
+        "from secp256k1 descriptors; pre-root wallets continue to scan their legacy descriptor\n"
+        "sequence. Descriptor wallets only.\n"
         "Run rescanblockchain afterwards to find historical transactions to the recovered\n"
         "addresses.\n"
         "Seed-only recovery does not rebuild hybrid or multi-leaf trees. A hybrid leaf\n"
@@ -248,8 +252,10 @@ RPCHelpMan recoverdilithiumkeys()
                     strprintf("Index range too large (at most %d indexes per call)", MAX_RANGE));
             }
 
-            auto* desc = dynamic_cast<DescriptorScriptPubKeyMan*>(
-                wallet->GetScriptPubKeyMan(OutputType::LEGACY, internal));
+            const bool use_root = wallet->HasDilithiumRoot() || wallet->IsWalletFlagSet(WALLET_FLAG_DILITHIUM_ROOT);
+            auto* desc = use_root
+                ? wallet->GetDilithiumDescriptorManager(internal)
+                : dynamic_cast<DescriptorScriptPubKeyMan*>(wallet->GetScriptPubKeyMan(OutputType::LEGACY, internal));
             if (!desc) {
                 throw JSONRPCError(RPC_WALLET_ERROR,
                     internal ? "No internal descriptor manager available for Dilithium key derivation"
@@ -258,7 +264,7 @@ RPCHelpMan recoverdilithiumkeys()
 
             UniValue result(UniValue::VARR);
             for (int64_t index = start; index <= stop; ++index) {
-                auto key_res = desc->GetDilithiumKeyForIndex(static_cast<int32_t>(index));
+                auto key_res = desc->GetDilithiumKeyForIndex(static_cast<int32_t>(index), internal);
                 if (!key_res) {
                     throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(key_res).original);
                 }
@@ -283,6 +289,125 @@ RPCHelpMan recoverdilithiumkeys()
                 entry.pushKV("recovered", !known);
                 result.push_back(entry);
             }
+            return result;
+        },
+    };
+}
+
+RPCHelpMan getdilithiumroot()
+{
+    return RPCHelpMan{"getdilithiumroot",
+        "\nReturn the wallet's independent 32-byte post-quantum Dilithium root secret.\n"
+        "Descriptor wallets derive Dilithium/P2MR keys from this root rather than from\n"
+        "secp256k1 descriptors, so listdescriptors alone is not sufficient to restore\n"
+        "Dilithium keys. Keep this value secret; anyone with it can derive every\n"
+        "Dilithium key produced under this root.\n" +
+        HELP_REQUIRING_PASSPHRASE,
+        {},
+        RPCResult{
+            RPCResult::Type::OBJ, "", "",
+            {
+                {RPCResult::Type::STR_HEX, "root", "The 32-byte post-quantum root secret (64 hex chars)"},
+                {RPCResult::Type::STR_HEX, "root_id", "Domain-separated SHA-256 identifier of the root secret"},
+                {RPCResult::Type::STR, "derivation_path", "Hardened CDilithiumExtKey path template for this network"},
+            }
+        },
+        RPCExamples{
+            HelpExampleCli("getdilithiumroot", "")
+            + HelpExampleRpc("getdilithiumroot", "")
+        },
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
+        {
+            std::shared_ptr<const CWallet> const wallet = GetWalletForJSONRPCRequest(request);
+            if (!wallet) return UniValue::VNULL;
+
+            LOCK(wallet->cs_wallet);
+            if (!wallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "getdilithiumroot requires a descriptor wallet");
+            }
+            if (wallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Private keys are disabled for this wallet");
+            }
+            EnsureWalletIsUnlocked(*wallet);
+
+            if (!wallet->HasDilithiumRoot()) {
+                throw JSONRPCError(RPC_WALLET_ERROR,
+                    "This wallet does not have an independent Dilithium root secret (it uses legacy descriptor-key derivation)");
+            }
+
+            auto root_res = wallet->GetDilithiumRoot();
+            if (!root_res) {
+                throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(root_res).original);
+            }
+
+            const std::string root_hex = HexStr(*root_res);
+            const std::string coin_str = Params().IsTestChain() ? "1'" : "0'";
+            UniValue result(UniValue::VOBJ);
+            result.pushKV("root", root_hex);
+            result.pushKV("root_id", wallet->GetDilithiumRootID().GetHex());
+            result.pushKV("derivation_path", "m/360'/" + coin_str + "/0'/<branch>'/<index>'");
+            return result;
+        },
+    };
+}
+
+RPCHelpMan importdilithiumroot()
+{
+    return RPCHelpMan{"importdilithiumroot",
+        "\nImport an independent 32-byte post-quantum Dilithium root secret into a\n"
+        "descriptor wallet (as exported by getdilithiumroot). Pair with importdescriptors\n"
+        "and recoverdilithiumkeys to restore single-leaf P2MR keys without a wallet.dat\n"
+        "file. Requires a new wallet backup.\n" +
+        HELP_REQUIRING_PASSPHRASE,
+        {
+            {"root", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The 32-byte post-quantum root secret (64 hex chars)"},
+            {"replace", RPCArg::Type::BOOL, RPCArg::Default{false}, "Allow replacing an existing different Dilithium root secret"},
+        },
+        RPCResult{
+            RPCResult::Type::OBJ, "", "",
+            {
+                {RPCResult::Type::STR_HEX, "root_id", "Domain-separated SHA-256 identifier of the imported root secret"},
+                {RPCResult::Type::BOOL, "replaced", "True if an existing different Dilithium root was replaced"},
+            }
+        },
+        RPCExamples{
+            HelpExampleCli("importdilithiumroot", "\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\"")
+            + HelpExampleRpc("importdilithiumroot", "\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\", true")
+        },
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
+        {
+            std::shared_ptr<CWallet> const wallet = GetWalletForJSONRPCRequest(request);
+            if (!wallet) return UniValue::VNULL;
+
+            LOCK(wallet->cs_wallet);
+            if (!wallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "importdilithiumroot requires a descriptor wallet");
+            }
+            if (wallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Cannot import Dilithium root secret to a wallet with private keys disabled");
+            }
+            EnsureWalletIsUnlocked(*wallet);
+
+            const std::string root_hex = request.params[0].get_str();
+            const bool replace = request.params[1].isNull() ? false : request.params[1].get_bool();
+            if (root_hex.size() != BTQ_DILITHIUM_SEED_SIZE * 2 || !IsHex(root_hex)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                    strprintf("Dilithium root must be %u bytes (%u hex characters)",
+                              BTQ_DILITHIUM_SEED_SIZE, BTQ_DILITHIUM_SEED_SIZE * 2));
+            }
+
+            std::vector<unsigned char> parsed = ParseHex(root_hex);
+            CKeyingMaterial root(parsed.begin(), parsed.end());
+            memory_cleanse(parsed.data(), parsed.size());
+
+            auto set_res = wallet->SetDilithiumRoot(root, replace);
+            if (!set_res) {
+                throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(set_res).original);
+            }
+
+            UniValue result(UniValue::VOBJ);
+            result.pushKV("root_id", wallet->GetDilithiumRootID().GetHex());
+            result.pushKV("replaced", *set_res);
             return result;
         },
     };

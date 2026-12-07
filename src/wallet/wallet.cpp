@@ -11,6 +11,7 @@
 #include <addresstype.h>
 #include <blockfilter.h>
 #include <chain.h>
+#include <chainparams.h>
 #include <coins.h>
 #include <common/args.h>
 #include <common/settings.h>
@@ -18,6 +19,8 @@
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
+#include <crypto/dilithium_key.h>
+#include <crypto/dilithium_wrapper.h>
 #include <external_signer.h>
 #include <interfaces/chain.h>
 #include <interfaces/handler.h>
@@ -868,6 +871,13 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
                 // die and let the user reload the unencrypted wallet.
                 assert(false);
             }
+        }
+
+        if (!EncryptDilithiumRoot(_vMasterKey, *encrypted_batch)) {
+            encrypted_batch->TxnAbort();
+            delete encrypted_batch;
+            encrypted_batch = nullptr;
+            assert(false);
         }
 
         // Encryption was introduced in version 0.4.0
@@ -2484,10 +2494,12 @@ OutputType CWallet::TransactionChangeType(const std::optional<OutputType>& chang
     // was never a statement about post-quantum custody, whereas paying a
     // Dilithium recipient is. An explicit -changetype still wins, above.
     //
-    // Watch-only and blank wallets are excluded because P2MR change needs a
-    // Dilithium key the wallet can derive; without one they would lose the
-    // ability to fund a transaction at all.
-    if (any_quantum_safe && !IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) && !IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET)) {
+    // Watch-only and unseeded blank wallets are excluded because P2MR change
+    // needs a Dilithium key the wallet can derive; without one they would lose
+    // the ability to fund a transaction at all. Blank wallets that imported an
+    // independent PQ root (issue #354) and a descriptor manager CAN derive P2MR
+    // change and should keep quantum-safe change.
+    if (any_quantum_safe && CanDeriveDilithiumChange()) {
         return OutputType::P2MR;
     }
 
@@ -3790,8 +3802,21 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn, bool accept_no_keys)
 {
     {
         LOCK(cs_wallet);
+        bool any_key_decrypted = false;
         for (const auto& spk_man_pair : m_spk_managers) {
             if (!spk_man_pair.second->CheckDecryptionKey(vMasterKeyIn, accept_no_keys)) {
+                return false;
+            }
+            if (spk_man_pair.second->HavePrivateKeys()) {
+                any_key_decrypted = true;
+            }
+        }
+        if (HasDilithiumRoot()) {
+            if (!CheckDilithiumRootDecryptionKey(vMasterKeyIn)) {
+                if (any_key_decrypted) {
+                    LogPrintf("The wallet is probably corrupted: Dilithium root failed to decrypt.\n");
+                    throw std::runtime_error("Error unlocking wallet: Dilithium root failed to decrypt. Your wallet file may be corrupt.");
+                }
                 return false;
             }
         }
@@ -4016,6 +4041,307 @@ void CWallet::SetupDescriptorScriptPubKeyMans(const CExtKey& master_key)
             AddActiveScriptPubKeyMan(id, t, internal);
         }
     }
+
+    if (!IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        if (!SetupDilithiumRoot()) {
+            throw std::runtime_error(std::string(__func__) + ": Could not setup independent Dilithium root secret");
+        }
+    }
+}
+
+bool CWallet::HasDilithiumRoot() const
+{
+    AssertLockHeld(cs_wallet);
+    return !m_dilithium_root_id.IsNull();
+}
+
+uint256 CWallet::GetDilithiumRootID() const
+{
+    AssertLockHeld(cs_wallet);
+    return m_dilithium_root_id;
+}
+
+util::Result<CKeyingMaterial> CWallet::GetDilithiumRoot() const
+{
+    AssertLockHeld(cs_wallet);
+    if (IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        return util::Error{_("Error: Private keys are disabled for this wallet")};
+    }
+    if (HasEncryptionKeys() && IsLocked()) {
+        return util::Error{_("Error: Please enter the wallet passphrase with walletpassphrase first.")};
+    }
+    if (!HasDilithiumRoot()) {
+        return util::Error{_("Error: Independent Dilithium root secret is not available")};
+    }
+    if (HasEncryptionKeys()) {
+        CKeyingMaterial root;
+        if (!DecryptDilithiumRoot(vMasterKey, m_crypted_dilithium_root, m_dilithium_root_id, root)) {
+            return util::Error{_("Error: Failed to decrypt Dilithium root secret")};
+        }
+        return root;
+    }
+    if (m_dilithium_root.size() != BTQ_DILITHIUM_SEED_SIZE || ComputeDilithiumRootID(m_dilithium_root) != m_dilithium_root_id) {
+        return util::Error{_("Error: Dilithium root secret is invalid")};
+    }
+    return m_dilithium_root;
+}
+
+bool CWallet::SetupDilithiumRoot()
+{
+    AssertLockHeld(cs_wallet);
+    CKeyingMaterial root(BTQ_DILITHIUM_SEED_SIZE);
+    do {
+        GetStrongRandBytes(Span{root});
+    } while (std::all_of(root.begin(), root.end(), [](unsigned char b) { return b == 0; }));
+    const auto res = SetDilithiumRoot(root, /*replace=*/true);
+    return static_cast<bool>(res);
+}
+
+util::Result<bool> CWallet::SetDilithiumRoot(Span<const unsigned char> root, bool replace)
+{
+    AssertLockHeld(cs_wallet);
+    if (!IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+        return util::Error{_("Error: Dilithium root secret is only supported for descriptor wallets")};
+    }
+    if (IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        return util::Error{_("Error: Cannot set Dilithium root secret on a wallet with private keys disabled")};
+    }
+    if (root.size() != BTQ_DILITHIUM_SEED_SIZE) {
+        return util::Error{_("Error: Dilithium root secret must be 32 bytes")};
+    }
+    if (std::all_of(root.begin(), root.end(), [](unsigned char b) { return b == 0; })) {
+        return util::Error{_("Error: Dilithium root secret must not be all zeros")};
+    }
+    if (HasEncryptionKeys() && IsLocked()) {
+        return util::Error{_("Error: Please enter the wallet passphrase with walletpassphrase first.")};
+    }
+
+    const uint256 new_root_id = ComputeDilithiumRootID(root);
+    if (HasDilithiumRoot()) {
+        if (m_dilithium_root_id == new_root_id) {
+            return false;
+        }
+        if (!replace) {
+            return util::Error{_("Error: Wallet already has a different Dilithium root secret. Pass replace=true to overwrite it.")};
+        }
+    }
+
+    const bool replaced = HasDilithiumRoot();
+    std::vector<unsigned char> crypted_root;
+    CPrivKey plain_root;
+    if (HasEncryptionKeys()) {
+        if (!wallet::EncryptDilithiumRoot(vMasterKey, root, new_root_id, crypted_root)) {
+            return util::Error{_("Error: Failed to encrypt Dilithium root secret")};
+        }
+    } else {
+        plain_root.assign(root.begin(), root.end());
+    }
+
+    WalletBatch batch(GetDatabase());
+    if (!batch.TxnBegin()) {
+        return util::Error{_("Error: Failed to begin database transaction for Dilithium root")};
+    }
+
+    // Write the mandatory flag together with the root record in one transaction
+    // so older binaries refuse to open the wallet rather than silently falling
+    // back to secp256k1 derivation.
+    const bool set_flag = !IsWalletFlagSet(WALLET_FLAG_DILITHIUM_ROOT);
+    if (set_flag && !batch.WriteWalletFlags(m_wallet_flags | WALLET_FLAG_DILITHIUM_ROOT)) {
+        batch.TxnAbort();
+        return util::Error{_("Error: Failed to write wallet flags for Dilithium root")};
+    }
+
+    if (HasEncryptionKeys()) {
+        if (!batch.WriteCryptedDilithiumRoot(new_root_id, crypted_root)) {
+            batch.TxnAbort();
+            return util::Error{_("Error: Failed to write encrypted Dilithium root secret")};
+        }
+    } else {
+        if (!batch.WriteDilithiumRoot(new_root_id, plain_root)) {
+            batch.TxnAbort();
+            return util::Error{_("Error: Failed to write Dilithium root secret")};
+        }
+    }
+
+    // Start the new root's derivation sequences from index 0; already-materialized
+    // keys remain stored and HaveDilithiumKeyAnywhere prevents reissuing them.
+    for (const auto& spk_man_pair : m_spk_managers) {
+        if (auto* desc = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man_pair.second.get())) {
+            if (!desc->ResetDilithiumNextIndex(batch)) {
+                batch.TxnAbort();
+                return util::Error{_("Error: Failed to reset Dilithium key index")};
+            }
+        }
+    }
+
+    if (!batch.TxnCommit()) {
+        batch.TxnAbort();
+        return util::Error{_("Error: Failed to commit Dilithium root secret to wallet database")};
+    }
+
+    if (set_flag) {
+        m_wallet_flags |= WALLET_FLAG_DILITHIUM_ROOT;
+    }
+    m_dilithium_root_id = new_root_id;
+    if (HasEncryptionKeys()) {
+        m_dilithium_root.clear();
+        m_crypted_dilithium_root = std::move(crypted_root);
+    } else {
+        m_dilithium_root = std::move(plain_root);
+        m_crypted_dilithium_root.clear();
+    }
+
+    return replaced;
+}
+
+bool CWallet::LoadDilithiumRoot(const uint256& root_id, const CKeyingMaterial& root)
+{
+    AssertLockHeld(cs_wallet);
+    if (HasDilithiumRoot() || HasEncryptionKeys()) {
+        return false;
+    }
+    if (root_id.IsNull() || root.size() != BTQ_DILITHIUM_SEED_SIZE || ComputeDilithiumRootID(root) != root_id) {
+        return false;
+    }
+    m_dilithium_root_id = root_id;
+    m_dilithium_root = root;
+    m_crypted_dilithium_root.clear();
+    return true;
+}
+
+bool CWallet::LoadCryptedDilithiumRoot(const uint256& root_id, const std::vector<unsigned char>& crypted_root)
+{
+    AssertLockHeld(cs_wallet);
+    if (HasDilithiumRoot() || !HasEncryptionKeys()) {
+        return false;
+    }
+    if (root_id.IsNull() || crypted_root.empty()) {
+        return false;
+    }
+    m_dilithium_root_id = root_id;
+    m_dilithium_root.clear();
+    m_crypted_dilithium_root = crypted_root;
+    return true;
+}
+
+bool CWallet::EncryptDilithiumRoot(const CKeyingMaterial& master_key, WalletBatch& batch)
+{
+    AssertLockHeld(cs_wallet);
+    if (!HasDilithiumRoot()) {
+        return true;
+    }
+    if (!m_crypted_dilithium_root.empty() || m_dilithium_root.size() != BTQ_DILITHIUM_SEED_SIZE) {
+        return false;
+    }
+    std::vector<unsigned char> crypted_root;
+    if (!wallet::EncryptDilithiumRoot(master_key, m_dilithium_root, m_dilithium_root_id, crypted_root)) {
+        return false;
+    }
+    if (!batch.WriteCryptedDilithiumRoot(m_dilithium_root_id, crypted_root)) {
+        return false;
+    }
+    m_crypted_dilithium_root = std::move(crypted_root);
+    m_dilithium_root.clear();
+    return true;
+}
+
+bool CWallet::CheckDilithiumRootDecryptionKey(const CKeyingMaterial& master_key) const
+{
+    AssertLockHeld(cs_wallet);
+    if (!HasDilithiumRoot()) {
+        return true;
+    }
+    if (!m_dilithium_root.empty() || m_crypted_dilithium_root.empty()) {
+        return false;
+    }
+    CKeyingMaterial plain;
+    return DecryptDilithiumRoot(master_key, m_crypted_dilithium_root, m_dilithium_root_id, plain);
+}
+
+util::Result<CDilithiumKey> CWallet::DeriveDilithiumKeyFromRoot(bool internal, int32_t index) const
+{
+    AssertLockHeld(cs_wallet);
+    if (index < 0) {
+        return util::Error{_("Error: Dilithium key index must be non-negative")};
+    }
+    auto root_res = GetDilithiumRoot();
+    if (!root_res) {
+        return util::Error{util::ErrorString(root_res)};
+    }
+
+    CDilithiumExtKey master;
+    CDilithiumExtKey purpose;
+    CDilithiumExtKey coin;
+    CDilithiumExtKey account;
+    CDilithiumExtKey branch;
+    CDilithiumExtKey child;
+
+    master.SetSeed(MakeByteSpan(*root_res));
+    constexpr uint32_t HARDENED_BIT{0x80000000u};
+    const uint32_t coin_type = Params().IsTestChain() ? 1u : 0u;
+    const uint32_t branch_index = internal ? 1u : 0u;
+    if (!master.Derive(purpose, 360u | HARDENED_BIT) ||
+        !purpose.Derive(coin, coin_type | HARDENED_BIT) ||
+        !coin.Derive(account, 0u | HARDENED_BIT) ||
+        !account.Derive(branch, branch_index | HARDENED_BIT) ||
+        !branch.Derive(child, static_cast<uint32_t>(index) | HARDENED_BIT) ||
+        !child.key.IsValid()) {
+        return util::Error{_("Error: Failed to derive Dilithium key from wallet root")};
+    }
+    return child.key;
+}
+
+DescriptorScriptPubKeyMan* CWallet::GetDilithiumDescriptorManager(bool internal) const
+{
+    AssertLockHeld(cs_wallet);
+    if (auto* desc = dynamic_cast<DescriptorScriptPubKeyMan*>(GetScriptPubKeyMan(OutputType::LEGACY, internal))) {
+        return desc;
+    }
+    if (internal) {
+        if (auto* desc = dynamic_cast<DescriptorScriptPubKeyMan*>(GetScriptPubKeyMan(OutputType::LEGACY, /*internal=*/false))) {
+            return desc;
+        }
+    }
+    if (!HasDilithiumRoot()) {
+        return nullptr;
+    }
+    // With an independent PQ root, Dilithium derivation does not depend on a
+    // single-key LEGACY descriptor, so any descriptor manager can hold the
+    // materialized keys and sequence index.
+    for (bool try_internal : {internal, !internal}) {
+        for (OutputType t : {OutputType::BECH32, OutputType::BECH32M, OutputType::P2SH_SEGWIT}) {
+            if (auto* desc = dynamic_cast<DescriptorScriptPubKeyMan*>(GetScriptPubKeyMan(t, try_internal))) {
+                return desc;
+            }
+        }
+    }
+    for (const auto& spk_man_pair : m_spk_managers) {
+        if (auto* desc = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man_pair.second.get())) {
+            return desc;
+        }
+    }
+    return nullptr;
+}
+
+bool CWallet::IsInternalDescriptorManager(const DescriptorScriptPubKeyMan* spk_man) const
+{
+    AssertLockHeld(cs_wallet);
+    for (const auto& [type, mgr] : m_internal_spk_managers) {
+        if (mgr == spk_man) return true;
+    }
+    return false;
+}
+
+bool CWallet::CanDeriveDilithiumChange() const
+{
+    AssertLockHeld(cs_wallet);
+    if (IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        return false;
+    }
+    if (!IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET)) {
+        return true;
+    }
+    return HasDilithiumRoot() && GetDilithiumDescriptorManager(/*internal=*/true) != nullptr;
 }
 
 void CWallet::SetupDescriptorScriptPubKeyMans()

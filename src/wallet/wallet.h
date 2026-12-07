@@ -159,7 +159,8 @@ static constexpr uint64_t KNOWN_WALLET_FLAGS =
     |   WALLET_FLAG_DESCRIPTORS
     |   WALLET_FLAG_EXTERNAL_SIGNER
     |   WALLET_FLAG_P2MR_METADATA
-    |   WALLET_FLAG_QUANTUM_ONLY;
+    |   WALLET_FLAG_QUANTUM_ONLY
+    |   WALLET_FLAG_DILITHIUM_ROOT;
 
 static constexpr uint64_t MUTABLE_WALLET_FLAGS =
         WALLET_FLAG_AVOID_REUSE
@@ -174,7 +175,8 @@ static const std::map<std::string,WalletFlags> WALLET_FLAG_MAP{
     {"descriptor_wallet", WALLET_FLAG_DESCRIPTORS},
     {"external_signer", WALLET_FLAG_EXTERNAL_SIGNER},
     {"p2mr_metadata", WALLET_FLAG_P2MR_METADATA},
-    {"quantum_only", WALLET_FLAG_QUANTUM_ONLY}
+    {"quantum_only", WALLET_FLAG_QUANTUM_ONLY},
+    {"dilithium_root", WALLET_FLAG_DILITHIUM_ROOT}
 };
 
 /** A wrapper to reserve an address from a wallet
@@ -310,6 +312,15 @@ class CWallet final : public WalletStorage, public interfaces::Chain::Notificati
 {
 private:
     CKeyingMaterial vMasterKey GUARDED_BY(cs_wallet);
+
+    //! Independent 32-byte post-quantum wallet root secret (issue #354).
+    //! Never derived from or keyed by any secp256k1 key.
+    uint256 m_dilithium_root_id GUARDED_BY(cs_wallet);
+    CKeyingMaterial m_dilithium_root GUARDED_BY(cs_wallet);
+    std::vector<unsigned char> m_crypted_dilithium_root GUARDED_BY(cs_wallet);
+
+    bool EncryptDilithiumRoot(const CKeyingMaterial& master_key, WalletBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool CheckDilithiumRootDecryptionKey(const CKeyingMaterial& master_key) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     bool Unlock(const CKeyingMaterial& vMasterKeyIn, bool accept_no_keys = false);
 
@@ -1049,6 +1060,26 @@ public:
     //! Create new DescriptorScriptPubKeyMans and add them to the wallet
     void SetupDescriptorScriptPubKeyMans(const CExtKey& master_key) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     void SetupDescriptorScriptPubKeyMans() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Independent post-quantum root secret for descriptor-wallet Dilithium derivation (issue #354).
+    bool HasDilithiumRoot() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    uint256 GetDilithiumRootID() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    util::Result<CKeyingMaterial> GetDilithiumRoot() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool SetupDilithiumRoot() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    /** Store a 32-byte independent Dilithium root secret. Returns true if an
+     *  existing distinct root was replaced, false if newly set or identical. */
+    util::Result<bool> SetDilithiumRoot(Span<const unsigned char> root, bool replace = false) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool LoadDilithiumRoot(const uint256& root_id, const CKeyingMaterial& root) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool LoadCryptedDilithiumRoot(const uint256& root_id, const std::vector<unsigned char>& crypted_root) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    /** Derive a Dilithium key from the wallet's independent PQ root along
+     *  hardened path m/360'/<coin>'/0'/<branch>'/<index>'. */
+    util::Result<CDilithiumKey> DeriveDilithiumKeyFromRoot(bool internal, int32_t index) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! Return the active descriptor manager to store/derive Dilithium keys on.
+    DescriptorScriptPubKeyMan* GetDilithiumDescriptorManager(bool internal) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! Return whether spk_man is registered as an active internal manager without taking cs_desc_man.
+    bool IsInternalDescriptorManager(const DescriptorScriptPubKeyMan* spk_man) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! Return whether this wallet can mint P2MR change destinations automatically.
+    bool CanDeriveDilithiumChange() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     //! Return the DescriptorScriptPubKeyMan for a WalletDescriptor if it is already in the wallet
     DescriptorScriptPubKeyMan* GetDescriptorScriptPubKeyMan(const WalletDescriptor& desc) const;

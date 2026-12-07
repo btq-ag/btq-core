@@ -243,5 +243,37 @@ BOOST_AUTO_TEST_CASE(quantum_only_wallet_refuses_ecdsa_destinations)
     BOOST_CHECK(wallet->GetNewDestination(OutputType::BECH32, ""));
 }
 
+/** Issue #354: a blank descriptor wallet restored with an independent PQ root keeps P2MR change. */
+BOOST_AUTO_TEST_CASE(blank_wallet_with_dilithium_root_gets_p2mr_change)
+{
+    auto wallet = std::make_unique<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    wallet->LoadWallet();
+    LOCK(wallet->cs_wallet);
+    wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+    wallet->SetWalletFlag(WALLET_FLAG_BLANK_WALLET);
+
+    // Unseeded blank wallet has no Dilithium key source -> stays classical.
+    BOOST_CHECK(!wallet->CanDeriveDilithiumChange());
+    BOOST_CHECK(wallet->TransactionChangeType(std::nullopt, {Pay(ForeignP2MR())}) == OutputType::BECH32);
+
+    // Importing a descriptor + independent PQ root enables P2MR change.
+    CExtKey ext;
+    ext.SetSeed(std::vector<std::byte>(32, std::byte{0x44}));
+    FlatSigningProvider keys;
+    std::string error;
+    auto parsed = Parse("pkh(" + EncodeExtKey(ext) + "/*)", keys, error, /*require_checksum=*/false);
+    BOOST_REQUIRE_MESSAGE(parsed, error);
+    WalletDescriptor w_desc(std::move(parsed), /*creation_time=*/1, /*range_start=*/0, /*range_end=*/10, /*next_index=*/0);
+    auto* mgr = wallet->AddWalletDescriptor(w_desc, keys, "", /*internal=*/false);
+    BOOST_REQUIRE(mgr);
+    wallet->AddActiveScriptPubKeyMan(mgr->GetID(), OutputType::LEGACY, /*internal=*/false);
+    std::array<unsigned char, 32> root{};
+    root.fill(0x2a);
+    BOOST_REQUIRE(wallet->SetDilithiumRoot(root, /*replace=*/false));
+
+    BOOST_CHECK(wallet->CanDeriveDilithiumChange());
+    BOOST_CHECK(wallet->TransactionChangeType(std::nullopt, {Pay(ForeignP2MR())}) == OutputType::P2MR);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace wallet

@@ -4,12 +4,15 @@
 
 #include <algorithm>
 #include <array>
+#include <chainparams.h>
 #include <key.h>
 #include <key_io.h>
 #include <addresstype.h>
 #include <clientversion.h>
 #include <consensus/amount.h>
 #include <crypto/dilithium_key.h>
+#include <crypto/dilithium_wrapper.h>
+#include <crypto/hmac_sha512.h>
 #include <hash.h>
 #include <outputtype.h>
 #include <primitives/transaction.h>
@@ -769,6 +772,430 @@ BOOST_AUTO_TEST_CASE(descriptor_dilithium_key_write_failure_drops_memory)
                 BOOST_CHECK(stored == *skipped);
             }
         }
+    }
+}
+
+namespace {
+CDilithiumKey ReferenceDeriveFromRoot(Span<const unsigned char> root, bool test_chain, bool internal, uint32_t index)
+{
+    CDilithiumExtKey master, purpose, coin, account, branch, child;
+    master.SetSeed(MakeByteSpan(root));
+    const uint32_t coin_type = test_chain ? 1u : 0u;
+    const uint32_t branch_idx = internal ? 1u : 0u;
+    BOOST_REQUIRE(master.Derive(purpose, 360u | HARDENED));
+    BOOST_REQUIRE(purpose.Derive(coin, coin_type | HARDENED));
+    BOOST_REQUIRE(coin.Derive(account, 0u | HARDENED));
+    BOOST_REQUIRE(account.Derive(branch, branch_idx | HARDENED));
+    BOOST_REQUIRE(branch.Derive(child, index | HARDENED));
+    return child.key;
+}
+
+CDilithiumKey ReferenceLegacyDescDerive(const CKey& descriptor_key, const uint256& desc_id, int32_t index)
+{
+    static const unsigned char desc_ctx[] = {'D','i','l','i','t','h','i','u','m',' ','d','e','s','c',' ','s','e','c','r','e','t'};
+    CHMAC_SHA512 hmac(desc_ctx, sizeof(desc_ctx));
+    hmac.Write(descriptor_key.begin(), descriptor_key.size());
+    hmac.Write(desc_id.begin(), desc_id.size());
+    const uint32_t idx_be = htobe32(static_cast<uint32_t>(index));
+    hmac.Write(reinterpret_cast<const unsigned char*>(&idx_be), sizeof(idx_be));
+    const unsigned char type_byte = static_cast<unsigned char>(OutputType::DILITHIUM_LEGACY);
+    hmac.Write(&type_byte, 1);
+    unsigned char I[64];
+    hmac.Finalize(I);
+    CDilithiumKey key;
+    BOOST_REQUIRE(key.GenerateFromEntropy(Span{I}.first(BTQ_DILITHIUM_SEED_SIZE)));
+    return key;
+}
+
+SerializeData RecordKey(const std::string& key_name)
+{
+    DataStream ss{};
+    ss << key_name;
+    return SerializeData{ss.begin(), ss.end()};
+}
+} // namespace
+
+// Issue #354: new descriptor wallets derive Dilithium keys from an independent
+// 32-byte post-quantum root rather than from the secp256k1 descriptor key.
+BOOST_AUTO_TEST_CASE(descriptor_dilithium_root_independent_of_secp256k1)
+{
+    static_assert((WALLET_FLAG_DILITHIUM_ROOT >> 32) != 0);
+
+    CExtKey fixed_master;
+    const std::vector<std::byte> fixed_seed(32, std::byte{0x42});
+    fixed_master.SetSeed(fixed_seed);
+
+    CWallet w1(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    CWallet w2(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    DescriptorScriptPubKeyMan* ext1{nullptr};
+    DescriptorScriptPubKeyMan* int1{nullptr};
+    DescriptorScriptPubKeyMan* ext2{nullptr};
+    uint256 id1;
+    uint256 id2;
+    CKeyingMaterial root1;
+    {
+        LOCK(w1.cs_wallet);
+        w1.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        w1.SetupDescriptorScriptPubKeyMans(fixed_master);
+        BOOST_CHECK(w1.IsWalletFlagSet(WALLET_FLAG_DILITHIUM_ROOT));
+        BOOST_REQUIRE(w1.HasDilithiumRoot());
+        id1 = w1.GetDilithiumRootID();
+        auto r1 = w1.GetDilithiumRoot();
+        BOOST_REQUIRE(r1);
+        root1 = *r1;
+        BOOST_CHECK_EQUAL(root1.size(), BTQ_DILITHIUM_SEED_SIZE);
+        BOOST_CHECK(ComputeDilithiumRootID(root1) == id1);
+        ext1 = dynamic_cast<DescriptorScriptPubKeyMan*>(w1.GetScriptPubKeyMan(OutputType::LEGACY, /*internal=*/false));
+        int1 = dynamic_cast<DescriptorScriptPubKeyMan*>(w1.GetScriptPubKeyMan(OutputType::LEGACY, /*internal=*/true));
+    }
+    {
+        LOCK(w2.cs_wallet);
+        w2.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        w2.SetupDescriptorScriptPubKeyMans(fixed_master);
+        BOOST_CHECK(w2.IsWalletFlagSet(WALLET_FLAG_DILITHIUM_ROOT));
+        BOOST_REQUIRE(w2.HasDilithiumRoot());
+        id2 = w2.GetDilithiumRootID();
+        ext2 = dynamic_cast<DescriptorScriptPubKeyMan*>(w2.GetScriptPubKeyMan(OutputType::LEGACY, /*internal=*/false));
+    }
+    BOOST_REQUIRE(ext1 && int1 && ext2);
+    // Identical secp256k1 master keys must yield distinct PQ roots and keys.
+    BOOST_CHECK(id1 != id2);
+    const auto k1_ext0 = ext1->GetDilithiumKeyForIndex(0);
+    const auto k1_int0 = int1->GetDilithiumKeyForIndex(0);
+    const auto k2_ext0 = ext2->GetDilithiumKeyForIndex(0);
+    BOOST_REQUIRE(k1_ext0 && k1_int0 && k2_ext0);
+    BOOST_CHECK(*k1_ext0 != *k2_ext0);
+    BOOST_CHECK(*k1_ext0 != *k1_int0);
+
+    // Must match the independent CDilithiumExtKey path, NOT the legacy ECDSA HMAC.
+    const bool is_test_chain = Params().IsTestChain();
+    BOOST_CHECK(*k1_ext0 == ReferenceDeriveFromRoot(root1, is_test_chain, /*internal=*/false, 0));
+    BOOST_CHECK(*k1_int0 == ReferenceDeriveFromRoot(root1, is_test_chain, /*internal=*/true, 0));
+    const CDilithiumKey legacy_ec_derived = ReferenceLegacyDescDerive(fixed_master.key, ext1->GetID(), 0);
+    BOOST_CHECK(*k1_ext0 != legacy_ec_derived);
+
+    // Network separation: mainnet (0') and test chain (1') paths must differ.
+    BOOST_CHECK(ReferenceDeriveFromRoot(root1, /*test_chain=*/false, false, 0) !=
+                ReferenceDeriveFromRoot(root1, /*test_chain=*/true, false, 0));
+
+    // Importing the same PQ root into a wallet with a completely unrelated
+    // multisig descriptor must reproduce the exact same external/internal keys.
+    CWallet w_multi(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    DescriptorScriptPubKeyMan* multi_mgr{nullptr};
+    {
+        LOCK(w_multi.cs_wallet);
+        w_multi.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        CExtKey ext_a, ext_b;
+        ext_a.SetSeed(std::vector<std::byte>(32, std::byte{0x11}));
+        ext_b.SetSeed(std::vector<std::byte>(32, std::byte{0x22}));
+        multi_mgr = AddDescForDilithiumTest(
+            w_multi,
+            "sh(multi(1," + EncodeExtKey(ext_a) + "/*," + EncodeExtKey(ext_b) + "/*))",
+            2);
+        auto set_res = w_multi.SetDilithiumRoot(root1, /*replace=*/false);
+        BOOST_REQUIRE(set_res);
+        BOOST_CHECK(!*set_res);
+        BOOST_CHECK(w_multi.GetDilithiumDescriptorManager(/*internal=*/false) == multi_mgr);
+    }
+    const auto m_ext0 = multi_mgr->GetDilithiumKeyForIndex(0, /*internal_override=*/false);
+    const auto m_int0 = multi_mgr->GetDilithiumKeyForIndex(0, /*internal_override=*/true);
+    BOOST_REQUIRE(m_ext0 && m_int0);
+    BOOST_CHECK(*m_ext0 == *k1_ext0);
+    BOOST_CHECK(*m_int0 == *k1_int0);
+    const auto generated_multi = multi_mgr->GenerateNewDilithiumKey(/*internal_override=*/false);
+    BOOST_REQUIRE(generated_multi);
+    BOOST_CHECK(*generated_multi == k1_ext0->GetPubKey());
+}
+
+// Pre-fix testnet wallets (no WALLET_FLAG_DILITHIUM_ROOT and no dilithiumroot)
+// keep working on the legacy descriptor-key fallback, while flagged wallets fail
+// closed if their root record is missing.
+BOOST_AUTO_TEST_CASE(descriptor_dilithium_legacy_compat_and_fail_closed)
+{
+    CExtKey ext;
+    ext.SetSeed(std::vector<std::byte>(32, std::byte{0x77}));
+    const std::string desc_str = "pkh(" + EncodeExtKey(ext) + "/*)";
+
+    CWallet legacy_desc_wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    DescriptorScriptPubKeyMan* mgr{nullptr};
+    uint256 desc_id;
+    {
+        LOCK(legacy_desc_wallet.cs_wallet);
+        legacy_desc_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        mgr = AddDescForDilithiumTest(legacy_desc_wallet, desc_str, 1);
+        desc_id = mgr->GetID();
+        BOOST_CHECK(!legacy_desc_wallet.HasDilithiumRoot());
+        BOOST_CHECK(!legacy_desc_wallet.IsWalletFlagSet(WALLET_FLAG_DILITHIUM_ROOT));
+    }
+
+    const CDilithiumKey expected_legacy0 = ReferenceLegacyDescDerive(ext.key, desc_id, 0);
+    const auto derived0 = mgr->GetDilithiumKeyForIndex(0);
+    BOOST_REQUIRE(derived0);
+    BOOST_CHECK(*derived0 == expected_legacy0);
+    const auto generated0 = mgr->GenerateNewDilithiumKey();
+    BOOST_REQUIRE(generated0);
+    BOOST_CHECK(*generated0 == expected_legacy0.GetPubKey());
+
+    // Reloading preserves pre-fix wallet compatibility and existing keys.
+    CWallet reloaded(m_node.chain.get(), "", CreateMockableWalletDatabase(GetMockableDatabase(legacy_desc_wallet).m_records));
+    BOOST_REQUIRE_EQUAL(reloaded.LoadWallet(), DBErrors::LOAD_OK);
+    {
+        LOCK(reloaded.cs_wallet);
+        BOOST_CHECK(!reloaded.HasDilithiumRoot());
+        BOOST_CHECK(!reloaded.IsWalletFlagSet(WALLET_FLAG_DILITHIUM_ROOT));
+        BOOST_CHECK(reloaded.HaveDilithiumKeyAnywhere(CKeyID{expected_legacy0.GetPubKey().GetID()}));
+    }
+
+    // Fail-closed: if WALLET_FLAG_DILITHIUM_ROOT is set without a root record,
+    // derivation must refuse rather than silently falling back to secp256k1.
+    {
+        LOCK(reloaded.cs_wallet);
+        reloaded.SetWalletFlag(WALLET_FLAG_DILITHIUM_ROOT);
+    }
+    auto* reloaded_mgr = dynamic_cast<DescriptorScriptPubKeyMan*>(*reloaded.GetAllScriptPubKeyMans().begin());
+    BOOST_REQUIRE(reloaded_mgr);
+    BOOST_CHECK(!reloaded_mgr->GetDilithiumKeyForIndex(0));
+    BOOST_CHECK(!reloaded_mgr->GenerateNewDilithiumKey());
+}
+
+// Encryption, rotation on encryptwallet, passphrase change, and reload for the
+// independent PQ root (including checking zero plaintext survives on disk).
+BOOST_AUTO_TEST_CASE(descriptor_dilithium_root_encryption_and_reload)
+{
+    CWallet wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    DescriptorScriptPubKeyMan* mgr_before{nullptr};
+    CKeyingMaterial root_before;
+    uint256 root_id_before;
+    {
+        LOCK(wallet.cs_wallet);
+        wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        wallet.SetupDescriptorScriptPubKeyMans();
+        root_id_before = wallet.GetDilithiumRootID();
+        auto r = wallet.GetDilithiumRoot();
+        BOOST_REQUIRE(r);
+        root_before = *r;
+        mgr_before = dynamic_cast<DescriptorScriptPubKeyMan*>(wallet.GetScriptPubKeyMan(OutputType::LEGACY, /*internal=*/false));
+    }
+    BOOST_REQUIRE(mgr_before);
+    const auto& records = GetMockableDatabase(wallet).m_records;
+    BOOST_CHECK_EQUAL(records.count(RecordKey(DBKeys::DILITHIUM_ROOT)), 1);
+    BOOST_CHECK_EQUAL(records.count(RecordKey(DBKeys::DILITHIUM_CRYPTED_ROOT)), 0);
+
+    const auto pub_before = mgr_before->GenerateNewDilithiumKey();
+    BOOST_REQUIRE(pub_before);
+    const CKeyID key_id_before{pub_before->GetID()};
+
+    BOOST_REQUIRE(wallet.EncryptWallet("pass-one"));
+    BOOST_CHECK(wallet.IsCrypted());
+    BOOST_CHECK(wallet.IsLocked());
+
+    // Plaintext record must be erased; encrypted record must be present and
+    // must not contain the raw root bytes.
+    BOOST_CHECK_EQUAL(records.count(RecordKey(DBKeys::DILITHIUM_ROOT)), 0);
+    BOOST_REQUIRE_EQUAL(records.count(RecordKey(DBKeys::DILITHIUM_CRYPTED_ROOT)), 1);
+    const SerializeData& crypted_val = records.at(RecordKey(DBKeys::DILITHIUM_CRYPTED_ROOT));
+    const auto before_bytes = MakeByteSpan(root_before);
+    BOOST_CHECK(std::search(crypted_val.begin(), crypted_val.end(), before_bytes.begin(), before_bytes.end()) == crypted_val.end());
+
+    // Locked wallet must refuse root access, derivation, and replacement.
+    {
+        LOCK(wallet.cs_wallet);
+        BOOST_CHECK(!wallet.GetDilithiumRoot());
+        BOOST_CHECK(!wallet.DeriveDilithiumKeyFromRoot(/*internal=*/false, 0));
+        std::array<unsigned char, BTQ_DILITHIUM_SEED_SIZE> other{};
+        other.fill(0x55);
+        BOOST_CHECK(!wallet.SetDilithiumRoot(other, /*replace=*/true));
+    }
+    BOOST_CHECK(!wallet.Unlock("wrong-pass"));
+    BOOST_REQUIRE(wallet.Unlock("pass-one"));
+
+    CKeyingMaterial root_after;
+    uint256 root_id_after;
+    DescriptorScriptPubKeyMan* mgr_after{nullptr};
+    {
+        LOCK(wallet.cs_wallet);
+        // EncryptWallet rotates the seed; the post-encryption root is fresh.
+        root_id_after = wallet.GetDilithiumRootID();
+        BOOST_CHECK(root_id_after != root_id_before);
+        auto r = wallet.GetDilithiumRoot();
+        BOOST_REQUIRE(r);
+        root_after = *r;
+        const auto after_bytes = MakeByteSpan(root_after);
+        BOOST_CHECK(std::search(crypted_val.begin(), crypted_val.end(), after_bytes.begin(), after_bytes.end()) == crypted_val.end());
+        // Pre-encryption materialized key remains decryptable and spendable.
+        BOOST_CHECK(wallet.HaveDilithiumKeyAnywhere(key_id_before));
+        mgr_after = dynamic_cast<DescriptorScriptPubKeyMan*>(wallet.GetScriptPubKeyMan(OutputType::LEGACY, /*internal=*/false));
+    }
+    BOOST_REQUIRE(mgr_after);
+    const auto pub_after = mgr_after->GenerateNewDilithiumKey();
+    BOOST_REQUIRE(pub_after);
+    BOOST_CHECK(*pub_after == ReferenceDeriveFromRoot(root_after, Params().IsTestChain(), /*internal=*/false, 0).GetPubKey());
+
+    // Passphrase change keeps the encrypted root intact.
+    BOOST_REQUIRE(wallet.ChangeWalletPassphrase("pass-one", "pass-two"));
+    wallet.Lock();
+    BOOST_CHECK(!wallet.Unlock("pass-one"));
+    BOOST_REQUIRE(wallet.Unlock("pass-two"));
+
+    // Reload into a fresh CWallet from the serialized DB records.
+    CWallet reloaded(m_node.chain.get(), "", CreateMockableWalletDatabase(records));
+    BOOST_REQUIRE_EQUAL(reloaded.LoadWallet(), DBErrors::LOAD_OK);
+    BOOST_CHECK(reloaded.IsCrypted());
+    BOOST_CHECK(reloaded.IsLocked());
+    BOOST_CHECK(!reloaded.Unlock("pass-one"));
+    BOOST_REQUIRE(reloaded.Unlock("pass-two"));
+    {
+        LOCK(reloaded.cs_wallet);
+        BOOST_CHECK(reloaded.IsWalletFlagSet(WALLET_FLAG_DILITHIUM_ROOT));
+        BOOST_CHECK(reloaded.GetDilithiumRootID() == root_id_after);
+        auto r = reloaded.GetDilithiumRoot();
+        BOOST_REQUIRE(r);
+        BOOST_CHECK(*r == root_after);
+    }
+}
+
+// Corruption, tampering, validation, and replace semantics for dilithiumroot/dilithiumcroot.
+BOOST_AUTO_TEST_CASE(descriptor_dilithium_root_corruption_and_validation)
+{
+    // Build a healthy unencrypted wallet and a healthy encrypted wallet.
+    CWallet plain_wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    {
+        LOCK(plain_wallet.cs_wallet);
+        plain_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        plain_wallet.SetupDescriptorScriptPubKeyMans();
+    }
+    const MockableData plain_records = GetMockableDatabase(plain_wallet).m_records;
+
+    CWallet enc_wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    {
+        LOCK(enc_wallet.cs_wallet);
+        enc_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        enc_wallet.SetupDescriptorScriptPubKeyMans();
+    }
+    BOOST_REQUIRE(enc_wallet.EncryptWallet("good-pass"));
+    const MockableData enc_records = GetMockableDatabase(enc_wallet).m_records;
+
+    // 1. Corrupt checksum on plaintext dilithiumroot -> CORRUPT
+    {
+        MockableData bad = plain_records;
+        bad.at(RecordKey(DBKeys::DILITHIUM_ROOT)).back() ^= std::byte{0xff};
+        CWallet w(m_node.chain.get(), "", CreateMockableWalletDatabase(bad));
+        BOOST_CHECK_EQUAL(w.LoadWallet(), DBErrors::CORRUPT);
+    }
+    // 2. Wrong root length on plaintext dilithiumroot -> CORRUPT
+    {
+        MockableData bad = plain_records;
+        std::vector<unsigned char> short_root(16, 0xaa);
+        DataStream val{};
+        val << ComputeDilithiumRootID(short_root) << short_root << Hash(short_root);
+        bad[RecordKey(DBKeys::DILITHIUM_ROOT)] = SerializeData{val.begin(), val.end()};
+        CWallet w(m_node.chain.get(), "", CreateMockableWalletDatabase(bad));
+        BOOST_CHECK_EQUAL(w.LoadWallet(), DBErrors::CORRUPT);
+    }
+    // 3. Mismatched root_id on plaintext dilithiumroot -> CORRUPT
+    {
+        MockableData bad = plain_records;
+        std::vector<unsigned char> r(BTQ_DILITHIUM_SEED_SIZE, 0xab);
+        DataStream val{};
+        val << uint256::ONE << r << Hash(r);
+        bad[RecordKey(DBKeys::DILITHIUM_ROOT)] = SerializeData{val.begin(), val.end()};
+        CWallet w(m_node.chain.get(), "", CreateMockableWalletDatabase(bad));
+        BOOST_CHECK_EQUAL(w.LoadWallet(), DBErrors::CORRUPT);
+    }
+    // 4. Plaintext dilithiumroot coexisting with dilithiumcroot -> CORRUPT
+    {
+        MockableData bad = enc_records;
+        bad[RecordKey(DBKeys::DILITHIUM_ROOT)] = plain_records.at(RecordKey(DBKeys::DILITHIUM_ROOT));
+        CWallet w(m_node.chain.get(), "", CreateMockableWalletDatabase(bad));
+        BOOST_CHECK_EQUAL(w.LoadWallet(), DBErrors::CORRUPT);
+    }
+    // 5. Encrypted dilithiumcroot in an unencrypted wallet -> CORRUPT
+    {
+        MockableData bad = plain_records;
+        bad.erase(RecordKey(DBKeys::DILITHIUM_ROOT));
+        bad[RecordKey(DBKeys::DILITHIUM_CRYPTED_ROOT)] = enc_records.at(RecordKey(DBKeys::DILITHIUM_CRYPTED_ROOT));
+        CWallet w(m_node.chain.get(), "", CreateMockableWalletDatabase(bad));
+        BOOST_CHECK_EQUAL(w.LoadWallet(), DBErrors::CORRUPT);
+    }
+    // 6. Corrupt checksum on dilithiumcroot -> CORRUPT
+    {
+        MockableData bad = enc_records;
+        bad.at(RecordKey(DBKeys::DILITHIUM_CRYPTED_ROOT)).back() ^= std::byte{0xff};
+        CWallet w(m_node.chain.get(), "", CreateMockableWalletDatabase(bad));
+        BOOST_CHECK_EQUAL(w.LoadWallet(), DBErrors::CORRUPT);
+    }
+    // 7. Tampered ciphertext with re-computed outer checksum -> LoadWallet succeeds,
+    //    Unlock with valid passphrase throws partial corruption and stays locked.
+    {
+        MockableData bad = enc_records;
+        DataStream in{bad.at(RecordKey(DBKeys::DILITHIUM_CRYPTED_ROOT))};
+        uint256 root_id;
+        std::vector<unsigned char> crypted;
+        uint256 checksum;
+        in >> root_id >> crypted >> checksum;
+        crypted[0] ^= 0xff;
+        DataStream out{};
+        out << root_id << crypted << Hash(crypted);
+        bad[RecordKey(DBKeys::DILITHIUM_CRYPTED_ROOT)] = SerializeData{out.begin(), out.end()};
+
+        CWallet w(m_node.chain.get(), "", CreateMockableWalletDatabase(bad));
+        BOOST_REQUIRE_EQUAL(w.LoadWallet(), DBErrors::LOAD_OK);
+        BOOST_CHECK_THROW(w.Unlock("good-pass"), std::runtime_error);
+        BOOST_CHECK(w.IsLocked());
+    }
+    // 8. SetDilithiumRoot input validation, idempotency, replace, and index reset.
+    {
+        LOCK(plain_wallet.cs_wallet);
+        std::vector<unsigned char> bad_len(16, 0x01);
+        BOOST_CHECK(!plain_wallet.SetDilithiumRoot(bad_len, true));
+        std::array<unsigned char, BTQ_DILITHIUM_SEED_SIZE> zeros{};
+        BOOST_CHECK(!plain_wallet.SetDilithiumRoot(zeros, true));
+
+        auto orig_root = plain_wallet.GetDilithiumRoot();
+        BOOST_REQUIRE(orig_root);
+        // Same root with replace=false is an idempotent no-op.
+        auto same_res = plain_wallet.SetDilithiumRoot(*orig_root, /*replace=*/false);
+        BOOST_REQUIRE(same_res);
+        BOOST_CHECK(!*same_res);
+
+        // Distinct root with replace=false must fail.
+        std::array<unsigned char, BTQ_DILITHIUM_SEED_SIZE> next_root{};
+        next_root.fill(0x99);
+        BOOST_CHECK(!plain_wallet.SetDilithiumRoot(next_root, /*replace=*/false));
+
+        // Advance sequence counter, then replace with replace=true -> counter resets to 0.
+        auto* mgr = dynamic_cast<DescriptorScriptPubKeyMan*>(plain_wallet.GetScriptPubKeyMan(OutputType::LEGACY, /*internal=*/false));
+        BOOST_REQUIRE(mgr);
+        BOOST_REQUIRE(mgr->GenerateNewDilithiumKey());
+
+        auto rep_res = plain_wallet.SetDilithiumRoot(next_root, /*replace=*/true);
+        BOOST_REQUIRE(rep_res);
+        BOOST_CHECK(*rep_res);
+        BOOST_CHECK(plain_wallet.GetDilithiumRootID() == ComputeDilithiumRootID(next_root));
+        const auto first_under_new = mgr->GenerateNewDilithiumKey();
+        BOOST_REQUIRE(first_under_new);
+        BOOST_CHECK(*first_under_new == ReferenceDeriveFromRoot(next_root, Params().IsTestChain(), /*internal=*/false, 0).GetPubKey());
+    }
+    // 9. Blank encrypted wallet with ONLY dilithiumcroot (no SPK managers):
+    //    wrong passphrase returns false (no throw), right passphrase unlocks.
+    {
+        CWallet blank_enc(m_node.chain.get(), "", CreateMockableWalletDatabase());
+        {
+            LOCK(blank_enc.cs_wallet);
+            blank_enc.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+            blank_enc.SetWalletFlag(WALLET_FLAG_BLANK_WALLET);
+        }
+        BOOST_REQUIRE(blank_enc.EncryptWallet("blank-pass"));
+        BOOST_REQUIRE(blank_enc.Unlock("blank-pass"));
+        std::array<unsigned char, BTQ_DILITHIUM_SEED_SIZE> root{};
+        root.fill(0x33);
+        {
+            LOCK(blank_enc.cs_wallet);
+            BOOST_REQUIRE(blank_enc.SetDilithiumRoot(root, /*replace=*/false));
+        }
+        blank_enc.Lock();
+        BOOST_CHECK(!blank_enc.Unlock("wrong-pass"));
+        BOOST_REQUIRE(blank_enc.Unlock("blank-pass"));
     }
 }
 

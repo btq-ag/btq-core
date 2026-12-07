@@ -1288,8 +1288,7 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         !coin_control.m_change_type &&
         !wallet.m_default_change_type &&
         (std::get_if<CNoDestination>(&coin_control.destChange) || coin_control.m_change_reused_from_first_attempt) &&
-        !wallet.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) &&
-        !wallet.IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET)) {
+        wallet.CanDeriveDilithiumChange()) {
         const bool selected_p2mr = std::any_of(result.GetInputSet().begin(), result.GetInputSet().end(),
             [](const std::shared_ptr<COutput>& coin) {
                 CTxDestination input_dest;

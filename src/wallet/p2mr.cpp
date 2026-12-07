@@ -801,15 +801,11 @@ util::Result<CDilithiumPubKey> GenerateWalletDilithiumPubKey(CWallet& wallet, bo
         return pubkey;
     }
 
-    // Descriptor wallets: derive a deterministic Dilithium key from the active
-    // LEGACY descriptor's private material. Change and return keys come from
-    // the internal manager so they live in their own sequence (Quarks F2.5);
-    // wallets without an internal manager fall back to the external one.
-    ScriptPubKeyMan* spk_man = wallet.GetScriptPubKeyMan(OutputType::LEGACY, internal);
-    if (!spk_man && internal) {
-        spk_man = wallet.GetScriptPubKeyMan(OutputType::LEGACY, /*internal=*/false);
-    }
-    auto* desc = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man);
+    // Descriptor wallets: derive a deterministic Dilithium key from the wallet's
+    // independent PQ root (issue #354), falling back to the legacy descriptor-key
+    // derivation only for pre-root wallets. Change and return keys use the
+    // internal branch so they live in their own sequence (Quarks F2.5).
+    auto* desc = wallet.GetDilithiumDescriptorManager(internal);
     if (!desc) {
         return util::Error{Untranslated("No ScriptPubKeyMan available for Dilithium key generation")};
     }
@@ -819,7 +815,7 @@ util::Result<CDilithiumPubKey> GenerateWalletDilithiumPubKey(CWallet& wallet, bo
     // receive must keep working there. Do NOT fall back to an ephemeral
     // (non-seed-derived) key on failure: such a key would not be recoverable
     // from an HD seed backup and could silently lose funds.
-    return desc->GenerateNewDilithiumKey();
+    return desc->GenerateNewDilithiumKey(internal);
 }
 
 } // namespace

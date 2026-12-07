@@ -648,8 +648,9 @@ private:
      *  key stream (Quarks F2.5). Persisted as a dilithiumdescindex record. */
     int32_t m_dilithium_next_index GUARDED_BY(cs_desc_man){0};
 
-    //! Derive (without storing) the Dilithium key at an index of this
-    //! manager's sequence. Needs the descriptor's private key material.
+    //! Legacy pre-root derivation (issue #354): derive a Dilithium key from
+    //! the single-key descriptor's private material + descriptor ID + index.
+    //! Retained only for existing wallets created before WALLET_FLAG_DILITHIUM_ROOT.
     util::Result<CDilithiumKey> DeriveDilithiumKeyAtIndex(int32_t index) const EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
 
     KeyMap GetKeys() const EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
@@ -690,12 +691,14 @@ public:
      * legacy Base58 Dilithium *destination* may only be handed out where it is
      * still a valid payment destination (see LegacyDilithiumBase58PaymentsAllowed).
      */
-    util::Result<CDilithiumPubKey> GenerateNewDilithiumKey() EXCLUSIVE_LOCKS_REQUIRED(!cs_desc_man);
+    util::Result<CDilithiumPubKey> GenerateNewDilithiumKey(std::optional<bool> internal_override = std::nullopt) EXCLUSIVE_LOCKS_REQUIRED(!cs_desc_man);
 
     //! Derive the Dilithium key at an index without storing it (recovery scans).
-    util::Result<CDilithiumKey> GetDilithiumKeyForIndex(int32_t index) EXCLUSIVE_LOCKS_REQUIRED(!cs_desc_man);
+    util::Result<CDilithiumKey> GetDilithiumKeyForIndex(int32_t index, std::optional<bool> internal_override = std::nullopt) EXCLUSIVE_LOCKS_REQUIRED(!cs_desc_man);
     //! Set the persisted Dilithium derivation index (used by LoadWallet).
     void LoadDilithiumNextIndex(int32_t index) EXCLUSIVE_LOCKS_REQUIRED(!cs_desc_man);
+    //! Reset the persisted Dilithium derivation index to 0 when installing a new wallet root.
+    bool ResetDilithiumNextIndex(WalletBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(!cs_desc_man);
 
     // Dilithium key management
     bool AddDilithiumKeyPubKey(const CDilithiumKey& key) EXCLUSIVE_LOCKS_REQUIRED(!cs_desc_man);

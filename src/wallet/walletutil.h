@@ -88,6 +88,13 @@ enum WalletFlags : uint64_t {
     //! software that does not know the flag must not open the wallet and
     //! start handing out ECDSA addresses.
     WALLET_FLAG_QUANTUM_ONLY = (1ULL << 37),
+
+    //! Indicates that the wallet stores an independent 32-byte post-quantum
+    //! root secret ("dilithiumroot" / "dilithiumcroot") for Dilithium key
+    //! derivation rather than deriving from the secp256k1 descriptor key
+    //! (issue #354). Mandatory (upper-bit) so older binaries refuse to open
+    //! the wallet instead of silently falling back to secp256k1 derivation.
+    WALLET_FLAG_DILITHIUM_ROOT = (1ULL << 38),
 };
 
 //! Get the path of the wallet directory.
