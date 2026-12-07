@@ -213,6 +213,7 @@ RPCHelpMan importprivkey()
         
         if (is_dilithium) {
             CDilithiumPubKey dilithium_pubkey = dilithium_key.GetPubKey();
+            pubkey = CPubKey(dilithium_pubkey.begin(), dilithium_pubkey.end());
             vchAddress = CKeyID(dilithium_pubkey.GetID());
         } else {
             pubkey = key.GetPubKey();
@@ -1958,7 +1959,10 @@ RPCHelpMan listdescriptors()
 {
     return RPCHelpMan{
         "listdescriptors",
-        "\nList descriptors imported into a descriptor-enabled wallet.\n",
+        "\nList descriptors imported into a descriptor-enabled wallet.\n"
+        "Note: Dilithium/P2MR keys derived from the wallet's independent post-quantum\n"
+        "root are not contained in secp256k1 descriptors. Back up the wallet file\n"
+        "(backupwallet) or export the Dilithium root (getdilithiumroot) as well.\n",
         {
             {"private", RPCArg::Type::BOOL, RPCArg::Default{false}, "Show private descriptors."}
         },

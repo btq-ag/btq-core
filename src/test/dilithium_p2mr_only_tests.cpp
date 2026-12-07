@@ -95,9 +95,8 @@ BOOST_AUTO_TEST_CASE(testnet_dilithium_p2mr_height_is_settable)
 
 BOOST_AUTO_TEST_CASE(chainparams_dilithium_limits)
 {
-    // This branch's testnet is the new chain, so it activates at height 1
-    // with mainnet, signet, and regtest. The published #297 default left
-    // testnet unscheduled; that is the legacy testnet, not this one.
+    // This branch's testnet is the new launch chain, so dilithium_limits
+    // activates at height 1 on all four chains.
     for (const ChainType chain : {ChainType::BTQMAIN, ChainType::BTQTEST, ChainType::BTQREGTEST, ChainType::BTQSIGNET}) {
         const auto params{CreateChainParams(*m_node.args, chain)};
         const auto& consensus{params->GetConsensus()};
@@ -108,7 +107,7 @@ BOOST_AUTO_TEST_CASE(chainparams_dilithium_limits)
 
     BOOST_CHECK(STANDARD_SCRIPT_VERIFY_FLAGS & SCRIPT_VERIFY_DILITHIUM_LIMITS);
     BOOST_CHECK(!(MANDATORY_SCRIPT_VERIFY_FLAGS & SCRIPT_VERIFY_DILITHIUM_LIMITS));
-    BOOST_CHECK_EQUAL(VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED, 1439);
+    BOOST_CHECK_EQUAL(VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED, 2829);
     BOOST_CHECK_EQUAL(VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED_LEGACY, 500);
     BOOST_CHECK_EQUAL(MAX_BLOCK_SIGOPS_COST_DILITHIUM_LIMITS, 160000);
 }
@@ -196,7 +195,8 @@ BOOST_AUTO_TEST_CASE(witness_v0_1312_pubkey_dilithium_path_gated)
         TransactionSignatureChecker(&ctx, 0, amount, MissingDataBehavior::ASSERT_FAIL), &err));
     BOOST_CHECK_EQUAL(err, SCRIPT_ERR_OK);
 
-    // Post-activation: size==1312 heuristic disabled; falls through to ECDSA/pubkeytype path.
+    // Post-activation: the Dilithium-sized witness key is no longer routed to
+    // OP_CHECKSIGDILITHIUM. It falls through to the ECDSA/pubkeytype path.
     err = SCRIPT_ERR_OK;
     BOOST_CHECK(!VerifyScript(
         CScript(), script_pubkey, &ctx.vin[0].scriptWitness, FlagsPostActivation(),

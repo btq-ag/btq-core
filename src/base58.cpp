@@ -37,8 +37,7 @@ static const int8_t mapBase58[256] = {
     -1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,
 };
 
-template <typename ByteVec>
-[[nodiscard]] static bool DecodeBase58(const char* psz, ByteVec& vch, int max_ret_len)
+[[nodiscard]] static bool DecodeBase58(const char* psz, std::vector<unsigned char>& vch, int max_ret_len)
 {
     // Skip leading spaces.
     while (*psz && IsSpace(*psz))
@@ -141,18 +140,10 @@ bool DecodeBase58(const std::string& str, std::vector<unsigned char>& vchRet, in
     return DecodeBase58(str.c_str(), vchRet, max_ret_len);
 }
 
-bool DecodeBase58(const std::string& str, CKeyingMaterial& vchRet, int max_ret_len)
-{
-    if (!ContainsNoNUL(str)) {
-        return false;
-    }
-    return DecodeBase58(str.c_str(), vchRet, max_ret_len);
-}
-
 std::string EncodeBase58Check(Span<const unsigned char> input)
 {
     // add 4-byte hash check to the end
-    // Reserve so the checksum append does not allocate a second buffer.
+    // Reserve first so insert does not reallocate and free an uncleansed copy.
     CKeyingMaterial vch;
     vch.reserve(input.size() + 4);
     vch.assign(input.begin(), input.end());
@@ -163,8 +154,7 @@ std::string EncodeBase58Check(Span<const unsigned char> input)
     return ret;
 }
 
-template <typename ByteVec>
-[[nodiscard]] static bool DecodeBase58Check(const char* psz, ByteVec& vchRet, int max_ret_len)
+[[nodiscard]] static bool DecodeBase58Check(const char* psz, std::vector<unsigned char>& vchRet, int max_ret_len)
 {
     if (!DecodeBase58(psz, vchRet, max_ret_len > std::numeric_limits<int>::max() - 4 ? std::numeric_limits<int>::max() : max_ret_len + 4) ||
         (vchRet.size() < 4)) {
@@ -188,14 +178,6 @@ template <typename ByteVec>
 }
 
 bool DecodeBase58Check(const std::string& str, std::vector<unsigned char>& vchRet, int max_ret)
-{
-    if (!ContainsNoNUL(str)) {
-        return false;
-    }
-    return DecodeBase58Check(str.c_str(), vchRet, max_ret);
-}
-
-bool DecodeBase58Check(const std::string& str, CKeyingMaterial& vchRet, int max_ret)
 {
     if (!ContainsNoNUL(str)) {
         return false;

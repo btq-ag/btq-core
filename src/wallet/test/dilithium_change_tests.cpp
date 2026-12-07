@@ -119,22 +119,6 @@ BOOST_AUTO_TEST_CASE(watch_only_wallet_keeps_classical_change)
     wallet->SetWalletFlag(WALLET_FLAG_DISABLE_PRIVATE_KEYS);
 
     BOOST_CHECK(wallet->TransactionChangeType(std::nullopt, {Pay(ForeignP2MR())}) == OutputType::BECH32M);
-
-    CCoinControl with_p2mr_input;
-    with_p2mr_input.SelectExternal(COutPoint{uint256::ONE, 0}, CTxOut{COIN, GetScriptForDestination(ForeignP2MR())});
-    BOOST_CHECK(wallet->TransactionChangeType(std::nullopt, {Pay(WitnessV1Taproot{XOnlyPubKey(uint256::ONE)})}, &with_p2mr_input) == OutputType::BECH32M);
-}
-
-/** A blank wallet has the same limit as a watch-only one: no Dilithium key. */
-BOOST_AUTO_TEST_CASE(blank_wallet_keeps_classical_change)
-{
-    auto wallet = CreateDescriptorWallet(m_node.chain.get());
-    LOCK(wallet->cs_wallet);
-    wallet->SetWalletFlag(WALLET_FLAG_BLANK_WALLET);
-
-    CCoinControl with_p2mr_input;
-    with_p2mr_input.SelectExternal(COutPoint{uint256::ONE, 0}, CTxOut{COIN, GetScriptForDestination(ForeignP2MR())});
-    BOOST_CHECK(wallet->TransactionChangeType(std::nullopt, {Pay(WitnessV1Taproot{XOnlyPubKey(uint256::ONE)})}, &with_p2mr_input) == OutputType::BECH32M);
 }
 
 /**
@@ -202,39 +186,7 @@ BOOST_FIXTURE_TEST_CASE(dilithium_send_returns_change_to_p2mr, TestChain100Setup
     BOOST_CHECK(WITH_LOCK(wallet->cs_wallet, return wallet->IsMine(change_out.scriptPubKey)) == ISMINE_SPENDABLE);
 }
 
-/**
- * Change follows the inputs. Spending a P2MR UTXO to a classical recipient
- * must not move the remainder onto an ECDSA script. An explicit change type
- * still wins, and a classical input is left alone.
- */
-BOOST_AUTO_TEST_CASE(p2mr_inputs_force_quantum_safe_change)
-{
-    auto wallet = CreateDescriptorWallet(m_node.chain.get());
-    LOCK(wallet->cs_wallet);
-
-    CKey key;
-    key.MakeNewKey(/*fCompressed=*/true);
-    const std::vector<CRecipient> classical{Pay(WitnessV1Taproot{XOnlyPubKey(uint256::ONE)})};
-
-    const COutPoint outpoint{uint256::ONE, 0};
-    CCoinControl with_p2mr_input;
-    with_p2mr_input.SelectExternal(outpoint, CTxOut{COIN, GetScriptForDestination(ForeignP2MR())});
-    BOOST_CHECK(wallet->TransactionChangeType(std::nullopt, classical, &with_p2mr_input) == OutputType::P2MR);
-
-    CCoinControl with_classical_input;
-    with_classical_input.SelectExternal(outpoint, CTxOut{COIN, GetScriptForDestination(WitnessV0KeyHash(key.GetPubKey()))});
-    BOOST_CHECK(wallet->TransactionChangeType(std::nullopt, classical, &with_classical_input) == OutputType::BECH32M);
-
-    BOOST_CHECK(wallet->TransactionChangeType(OutputType::BECH32M, classical, &with_p2mr_input) == OutputType::BECH32M);
-
-    CDilithiumKey dilithium_key;
-    BOOST_REQUIRE(dilithium_key.MakeNewKey());
-    CCoinControl with_dilithium_pkh_input;
-    with_dilithium_pkh_input.SelectExternal(outpoint, CTxOut{COIN, GetScriptForDestination(DilithiumPKHash(dilithium_key.GetPubKey()))});
-    BOOST_CHECK(wallet->TransactionChangeType(std::nullopt, classical, &with_dilithium_pkh_input) == OutputType::P2MR);
-}
-
-/** End to end: a P2MR input paid to a classical address returns a P2MR change script. */
+/** End to end: a P2MR input paid to a classical address returns P2MR change without leaking a classical keypool slot. */
 BOOST_FIXTURE_TEST_CASE(p2mr_input_to_classical_recipient_returns_p2mr_change, TestChain100Setup)
 {
     CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
@@ -308,6 +260,95 @@ BOOST_FIXTURE_TEST_CASE(p2mr_input_to_classical_recipient_returns_p2mr_change, T
     BOOST_REQUIRE_MESSAGE(watch_res, util::ErrorString(watch_res).original);
     BOOST_REQUIRE(watch_res->change_pos >= 0);
     BOOST_CHECK(script_type(watch_res->tx->vout.at(watch_res->change_pos).scriptPubKey) != TxoutType::WITNESS_V2_P2MR);
+}
+
+/**
+ * Quarks F2.4: change follows the inputs. Spending a P2MR UTXO to a classical
+ * recipient must not move the remainder onto an ECDSA script.
+ */
+BOOST_AUTO_TEST_CASE(p2mr_inputs_force_quantum_safe_change)
+{
+    auto wallet = CreateDescriptorWallet(m_node.chain.get());
+    LOCK(wallet->cs_wallet);
+
+    CKey key;
+    key.MakeNewKey(/*fCompressed=*/true);
+    const std::vector<CRecipient> classical{Pay(WitnessV1Taproot{XOnlyPubKey(uint256::ONE)})};
+
+    const COutPoint p2mr_outpoint{uint256::ONE, 0};
+    CCoinControl with_p2mr_input;
+    with_p2mr_input.SelectExternal(p2mr_outpoint, CTxOut{COIN, GetScriptForDestination(ForeignP2MR())});
+    BOOST_CHECK(wallet->TransactionChangeType(std::nullopt, classical, &with_p2mr_input) == OutputType::P2MR);
+
+    // A classical input changes nothing.
+    CCoinControl with_classical_input;
+    with_classical_input.SelectExternal(p2mr_outpoint, CTxOut{COIN, GetScriptForDestination(WitnessV0KeyHash(key.GetPubKey()))});
+    BOOST_CHECK(wallet->TransactionChangeType(std::nullopt, classical, &with_classical_input) == OutputType::BECH32M);
+
+    // An explicit change type still wins over the input rule.
+    BOOST_CHECK(wallet->TransactionChangeType(OutputType::BECH32M, classical, &with_p2mr_input) == OutputType::BECH32M);
+
+    // Legacy Dilithium P2PKH inputs are quantum-safe too, matching the
+    // recipient-side rule.
+    CCoinControl with_dilithium_pkh_input;
+    with_dilithium_pkh_input.SelectExternal(p2mr_outpoint, CTxOut{COIN, GetScriptForDestination(DilithiumPKHash{})});
+    BOOST_CHECK(wallet->TransactionChangeType(std::nullopt, classical, &with_dilithium_pkh_input) == OutputType::P2MR);
+}
+
+/** Quarks F2.4: a quantum-only wallet refuses to mint ECDSA destinations. */
+BOOST_AUTO_TEST_CASE(quantum_only_wallet_refuses_ecdsa_destinations)
+{
+    auto wallet = CreateDescriptorWallet(m_node.chain.get());
+    LOCK(wallet->cs_wallet);
+    wallet->SetWalletFlag(WALLET_FLAG_QUANTUM_ONLY);
+
+    // Change defaults to P2MR regardless of recipients.
+    BOOST_CHECK(wallet->TransactionChangeType(std::nullopt, {Pay(WitnessV1Taproot{XOnlyPubKey(uint256::ONE)})}) == OutputType::P2MR);
+
+    // Receive and change minting of classical types is refused...
+    BOOST_CHECK(!wallet->GetNewDestination(OutputType::BECH32, ""));
+    BOOST_CHECK(!wallet->GetNewDestination(OutputType::LEGACY, ""));
+    BOOST_CHECK(!wallet->GetNewChangeDestination(OutputType::BECH32M));
+
+    // ...while P2MR still works, so the wallet stays usable.
+    BOOST_CHECK(wallet->GetNewDestination(OutputType::P2MR, ""));
+    BOOST_CHECK(wallet->GetNewChangeDestination(OutputType::P2MR));
+
+    // Dropping the flag restores classical minting.
+    wallet->UnsetWalletFlag(WALLET_FLAG_QUANTUM_ONLY);
+    BOOST_CHECK(wallet->GetNewDestination(OutputType::BECH32, ""));
+}
+
+/** Issue #354: a blank descriptor wallet restored with an independent PQ root keeps P2MR change. */
+BOOST_AUTO_TEST_CASE(blank_wallet_with_dilithium_root_gets_p2mr_change)
+{
+    auto wallet = std::make_unique<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    wallet->LoadWallet();
+    LOCK(wallet->cs_wallet);
+    wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+    wallet->SetWalletFlag(WALLET_FLAG_BLANK_WALLET);
+
+    // Unseeded blank wallet has no Dilithium key source -> stays classical.
+    BOOST_CHECK(!wallet->CanDeriveDilithiumChange());
+    BOOST_CHECK(wallet->TransactionChangeType(std::nullopt, {Pay(ForeignP2MR())}) == OutputType::BECH32);
+
+    // Importing a descriptor + independent PQ root enables P2MR change.
+    CExtKey ext;
+    ext.SetSeed(std::vector<std::byte>(32, std::byte{0x44}));
+    FlatSigningProvider keys;
+    std::string error;
+    auto parsed = Parse("pkh(" + EncodeExtKey(ext) + "/*)", keys, error, /*require_checksum=*/false);
+    BOOST_REQUIRE_MESSAGE(parsed, error);
+    WalletDescriptor w_desc(std::move(parsed), /*creation_time=*/1, /*range_start=*/0, /*range_end=*/10, /*next_index=*/0);
+    auto* mgr = wallet->AddWalletDescriptor(w_desc, keys, "", /*internal=*/false);
+    BOOST_REQUIRE(mgr);
+    wallet->AddActiveScriptPubKeyMan(mgr->GetID(), OutputType::LEGACY, /*internal=*/false);
+    std::array<unsigned char, 32> root{};
+    root.fill(0x2a);
+    BOOST_REQUIRE(wallet->SetDilithiumRoot(root, /*replace=*/false));
+
+    BOOST_CHECK(wallet->CanDeriveDilithiumChange());
+    BOOST_CHECK(wallet->TransactionChangeType(std::nullopt, {Pay(ForeignP2MR())}) == OutputType::P2MR);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

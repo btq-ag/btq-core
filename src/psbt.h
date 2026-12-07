@@ -380,7 +380,7 @@ struct PSBTInput
             }
 
             // Write P2MR Dilithium script signatures. The wire key carries the
-            // full 1312-byte pubkey; the map is keyed by its hash internally.
+            // full Dilithium pubkey; the map is keyed by its hash internally.
             for (const auto& [keyid_leaf, pubkey_sig] : m_p2mr_dilithium_script_sigs) {
                 const auto& [pubkey, sig] = pubkey_sig;
                 SerializeToVector(s, PSBT_IN_P2MR_DILITHIUM_SCRIPT_SIG, pubkey, keyid_leaf.second);
@@ -1015,7 +1015,10 @@ struct PSBTOutput
                             throw std::ios_base::failure("Output Taproot tree has a leaf with an invalid leaf version");
                         }
                         m_tap_tree.emplace_back(depth, leaf_ver, script);
-                        builder.Add((int)depth, script, (int)leaf_ver, /*track=*/true);
+                        // track=false: only completeness is checked here, and
+                        // tracking stores a merkle branch per leaf, letting a
+                        // ~3 MiB hostile PSBT allocate hundreds of MiB.
+                        builder.Add((int)depth, script, (int)leaf_ver, /*track=*/false);
                     }
                     if (!builder.IsComplete()) {
                         throw std::ios_base::failure("Output Taproot tree is malformed");

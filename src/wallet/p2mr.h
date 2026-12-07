@@ -13,7 +13,8 @@
 #include <uint256.h>
 #include <util/result.h>
 #include <wallet/types.h>
-// Clang names wallet.cs_wallet in the annotations below, so CWallet must be complete.
+// Pulled in for the EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet) annotations
+// below; clang's thread-safety analysis needs the complete CWallet type.
 #include <wallet/wallet.h>
 
 #include <cstdint>
@@ -23,7 +24,7 @@
 #include <vector>
 
 class CCoinControl;
-class PartiallySignedTransaction;
+struct PartiallySignedTransaction;
 class UniValue;
 
 namespace wallet {
@@ -63,7 +64,7 @@ struct P2MRCreated {
     CTxDestination dest;
     /** True when CreateP2MR returned an already-tracked tree instead of
      *  storing a new one. Callers that roll back on failure must leave a
-     *  reused entry alone (Quarks INFO-15). */
+     *  reused entry alone (Quarks F2.9). */
     bool reused{false};
 };
 
@@ -84,7 +85,6 @@ struct P2MRSpendUnsigned {
     CAmount effective_fee{0};
     CAmount change_amount{0};
     bool has_change{false};
-    CTxDestination change_dest;
 };
 
 /** Result of signing a P2MR transaction. */
@@ -140,18 +140,6 @@ std::optional<P2MREntry> GetP2MRByDestination(const CWallet& wallet, const CTxDe
  */
 std::optional<CKeyID> GetSingleDilithiumKeyIDForP2MR(const CWallet& wallet, const CTxDestination& dest) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 
-/** The tree of the single-key P2MR receive destination for `pubkey`: one
- *  `<pubkey> OP_CHECKSIGDILITHIUM` tapscript leaf at depth 0. */
-std::vector<P2MRTreeLeaf> SingleKeyDilithiumLeaves(const CDilithiumPubKey& pubkey);
-
-/**
- * Whether `pubkey` alone controls `dest`: `dest` is its single-key P2MR receive
- * destination, or its Dilithium key hash on a network that still allows
- * payments to those. Public data only, so the answer does not depend on what a
- * wallet tracks.
- */
-bool DilithiumPubKeyMatchesDestination(const CDilithiumPubKey& pubkey, const CTxDestination& dest);
-
 /** Whether any ScriptPubKeyMan in the wallet holds this Dilithium private key. */
 bool WalletHaveDilithiumKey(const CWallet& wallet, const CKeyID& keyid);
 
@@ -194,6 +182,19 @@ util::Result<P2MRCreated> CreateDilithiumP2MRReceive(CWallet& wallet,
                                                      bool internal = false) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 
 /**
+ * Opt-in hybrid receive (Quarks F2.2): generate a wallet Dilithium key and
+ * create a single-leaf P2MR destination whose leaf is
+ * `<dilithium_pubkey> OP_CHECKSIGDILITHIUMVERIFY <schnorr_pubkey> OP_CHECKSIG`.
+ * Spending needs both signatures. The schnorr key is caller-supplied, so it
+ * can belong to this wallet or an external cosigner. Default receive paths
+ * stay Dilithium-only.
+ */
+util::Result<P2MRCreated> CreateHybridDilithiumP2MRReceive(CWallet& wallet,
+                                                           const XOnlyPubKey& schnorr_pubkey,
+                                                           const std::string& label,
+                                                           bool add_to_address_book = true) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
+
+/**
  * Import an existing Dilithium key and create a matching single-leaf P2MR
  * receive destination for it.
  */
@@ -212,8 +213,7 @@ class DescriptorScriptPubKeyMan;
 util::Result<P2MRCreated> RecoverDilithiumKeyAsP2MR(CWallet& wallet,
                                                     DescriptorScriptPubKeyMan& manager,
                                                     const CDilithiumKey& key,
-                                                    bool add_to_address_book = true)
-    EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
+                                                    bool add_to_address_book = true) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 
 /** Create + persist + fund a P2MR destination in one call. */
 util::Result<P2MRFunded> FundP2MR(CWallet& wallet,
@@ -225,9 +225,7 @@ util::Result<P2MRFunded> FundP2MR(CWallet& wallet,
                                   bool allow_trivial_leaves = false) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 
 /** Build an unsigned spend of a tracked P2MR UTXO to a destination.
- *  Change goes to `change_dest` if given, which must be P2MR, and otherwise to
- *  a new P2MR address of the wallet. Non-const because deriving that address
- *  stores a new key. */
+ *  Non-const because change address generation may extend the keypool. */
 util::Result<P2MRSpendUnsigned> CreateP2MRSpend(CWallet& wallet,
                                                 const std::string& p2mr_id,
                                                 const CTxDestination& to_dest,
@@ -256,6 +254,14 @@ FlatSigningProvider BuildP2MRSigningProvider(const CWallet& wallet,
  * skipped, as in BuildP2MRSigningProvider.
  */
 FlatSigningProvider BuildP2MRSigningProviderForDestination(const CWallet& wallet, const CTxDestination& dest) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
+
+/**
+ * Build a FlatSigningProvider holding only the wallet keys that the given
+ * leaves need, with no tree. Used to cosign a PSBT input whose tree is not
+ * tracked by this wallet: the PSBT carries the leaf and control block, so
+ * keys are all the signer has to contribute.
+ */
+FlatSigningProvider BuildP2MRLeafKeyProvider(const CWallet& wallet, const std::vector<P2MRTreeLeaf>& leaves) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 
 /** Return true if the script matches any wallet-tracked P2MR scriptPubKey. */
 bool IsTrackedP2MRScript(const CWallet& wallet, const CScript& script) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);

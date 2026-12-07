@@ -316,6 +316,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "createp2mrspend", 3, "fee" },
     // Dilithium wallet RPCs
     { "importdilithiumkey", 2, "rescan" },
+    { "importdilithiumroot", 1, "replace" },
     { "recoverdilithiumkeys", 0, "start" },
     { "recoverdilithiumkeys", 1, "stop" },
     { "recoverdilithiumkeys", 2, "internal" },

@@ -9,7 +9,6 @@
 #include <logging.h>
 #include <outputtype.h>
 #include <script/descriptor.h>
-#include <script/interpreter.h>
 #include <script/script.h>
 #include <script/sign.h>
 #include <script/solver.h>
@@ -20,9 +19,9 @@
 #include <util/time.h>
 #include <util/translation.h>
 #include <wallet/scriptpubkeyman.h>
+#include <wallet/wallet.h>
 #include <addresstype.h>
 
-#include <limits>
 #include <optional>
 
 namespace wallet {
@@ -299,22 +298,26 @@ bool LegacyScriptPubKeyMan::CheckDecryptionKey(const CKeyingMaterial& master_key
                 batch.WriteCryptedKey(vchPubKey, vchCryptedSecret, mapKeyMetadata[vchPubKey.GetID()]);
             }
         }
+        // One pass over the Dilithium keys (Quarks F2.20: this map used to be
+        // decrypted twice). Thoroughly-checked wallets verify the first key
+        // only, like the ECDSA loop above; otherwise verify every key and
+        // rewrite it with a checksum.
         for (const auto& entry : mapCryptedDilithiumKeys) {
-            if (fDecryptionThoroughlyChecked && keyPass) {
-                break;
-            }
             const CKeyID& keyID = entry.first;
-            const std::vector<unsigned char>& vchCryptedSecret = entry.second;
+            const std::vector<unsigned char>& vchCryptedSecret = entry.second.second;
             CDilithiumKey key;
             if (!DecryptDilithiumKey(master_key, vchCryptedSecret, keyID, key)) {
                 keyFail = true;
                 break;
             }
             keyPass = true;
-            if (!fDecryptionThoroughlyChecked) {
-                batch.WriteCryptedDilithiumKeyByID(keyID, vchCryptedSecret, mapKeyMetadata[keyID]);
+            if (fDecryptionThoroughlyChecked) {
+                break;
             }
+            batch.WriteCryptedDilithiumKeyByID(keyID, vchCryptedSecret, mapKeyMetadata[keyID]);
         }
+        // False is a bad passphrase. A mix is a corrupt file, so unlock throws
+        // instead of leaving some keys usable. Both loops share this check.
         if (keyPass && keyFail)
         {
             LogPrintf("The wallet is probably corrupted: Some keys decrypt but not all.\n");
@@ -322,28 +325,6 @@ bool LegacyScriptPubKeyMan::CheckDecryptionKey(const CKeyingMaterial& master_key
         }
         if (keyFail || (!keyPass && !accept_no_keys))
             return false;
-
-        bool dilithiumPass = mapCryptedDilithiumKeys.empty();
-        bool dilithiumFail = false;
-        for (const auto& [keyID, crypted_secret] : mapCryptedDilithiumKeys)
-        {
-            CDilithiumKey key;
-            if (!DecryptDilithiumKey(master_key, crypted_secret, keyID, key)) {
-                dilithiumFail = true;
-                break;
-            }
-            dilithiumPass = true;
-            if (fDecryptionThoroughlyChecked) {
-                break;
-            }
-        }
-        if (dilithiumPass && dilithiumFail) {
-            LogPrintf("The wallet is probably corrupted: Some Dilithium keys decrypt but not all.\n");
-            throw std::runtime_error("Error unlocking wallet: some Dilithium keys decrypt but not all. Your wallet file may be corrupt.");
-        }
-        if (dilithiumFail || (!dilithiumPass && !mapCryptedDilithiumKeys.empty() && !accept_no_keys)) {
-            return false;
-        }
 
         fDecryptionThoroughlyChecked = true;
     }
@@ -387,7 +368,7 @@ bool LegacyScriptPubKeyMan::Encrypt(const CKeyingMaterial& master_key, WalletBat
             encrypted_batch = nullptr;
             return false;
         }
-        mapCryptedDilithiumKeys[keyID] = vchCryptedSecret;
+        mapCryptedDilithiumKeys[keyID] = make_pair(CPubKey(), vchCryptedSecret);
         const CKeyMetadata meta = mapKeyMetadata.count(keyID) ? mapKeyMetadata.at(keyID) : CKeyMetadata(GetTime());
         if (encrypted_batch && !encrypted_batch->WriteCryptedDilithiumKeyByID(keyID, vchCryptedSecret, meta)) {
             encrypted_batch = nullptr;
@@ -1054,7 +1035,10 @@ bool LegacyScriptPubKeyMan::AddDilithiumKeyPubKeyInner(const CDilithiumKey& key)
         return false;
     }
 
-    mapCryptedDilithiumKeys[keyID] = vchCryptedSecret;
+    // Store the encrypted key using the key ID
+    // Create a dummy CPubKey with the correct ID for compatibility
+    CPubKey dummy_pubkey;
+    mapCryptedDilithiumKeys[keyID] = make_pair(dummy_pubkey, vchCryptedSecret);
     
     // Write to database using the proper method
     if (encrypted_batch) {
@@ -1083,7 +1067,7 @@ bool LegacyScriptPubKeyMan::LoadCryptedDilithiumKey(const CKeyID &keyID, const s
 
     {
         LOCK(cs_KeyStore);
-        mapCryptedDilithiumKeys[keyID] = vchCryptedSecret;
+        mapCryptedDilithiumKeys[keyID] = make_pair(CPubKey(), vchCryptedSecret);
     }
     return true;
 }
@@ -1108,7 +1092,7 @@ bool LegacyScriptPubKeyMan::GetDilithiumKey(const CKeyID &address, CDilithiumKey
     CryptedDilithiumKeyMap::const_iterator mi = mapCryptedDilithiumKeys.find(address);
     if (mi != mapCryptedDilithiumKeys.end())
     {
-        const std::vector<unsigned char> &vchCryptedSecret = mi->second;
+        const std::vector<unsigned char> &vchCryptedSecret = (*mi).second.second;
         return m_storage.WithEncryptionKey([&](const CKeyingMaterial& encryption_key) {
             return DecryptDilithiumKey(encryption_key, vchCryptedSecret, address, keyOut);
         });
@@ -1136,11 +1120,12 @@ bool LegacyScriptPubKeyMan::GetDilithiumKeyByHash(const DilithiumPKHash& address
 
 bool LegacyScriptPubKeyMan::GetDilithiumPubKey(const DilithiumPKHash& address, CDilithiumPubKey& pubkey) const
 {
-    // Encrypted legacy wallets store only the ciphertext, keyed by CKeyID.
-    // Derive the Dilithium pubkey from the private key, which requires the
-    // wallet to be unlocked. Callers that need pubkey metadata while locked
-    // (e.g. some PSBT fill paths) will fail until a future wallet-format
-    // change persists CDilithiumPubKey with the ciphertext.
+    // Encrypted legacy wallets store only a dummy CPubKey alongside the
+    // Dilithium ciphertext (unlike ECDSA, which keeps a real pubkey in
+    // mapCryptedKeys). Derive the Dilithium pubkey from the private key,
+    // which requires the wallet to be unlocked. Callers that need pubkey
+    // metadata while locked (e.g. some PSBT fill paths) will fail until a
+    // future wallet-format change persists CDilithiumPubKey with the ciphertext.
     CDilithiumKey key;
     if (!GetDilithiumKeyByHash(address, key)) {
         return false;
@@ -2459,6 +2444,25 @@ std::optional<MigrationData> LegacyScriptPubKeyMan::MigrateToDescriptor()
 
     // Make sure that we have accounted for all scriptPubKeys
     assert(spks.size() == 0);
+
+    // dilithiumkey records are not legacy types: a descriptor wallet stores
+    // Dilithium keys under the same records. Carry the secrets out so migration
+    // can attach them without rewriting an encrypted key. The wallet is unlocked
+    // here; a key that will not decrypt fails the migration instead of being dropped.
+    for (const CKeyID& id : GetDilithiumKeyIDs()) {
+        MigrationDilithiumKey mig;
+        if (!GetDilithiumKey(id, mig.key)) {
+            return std::nullopt;
+        }
+        if (m_storage.HasEncryptionKeys()) {
+            const auto it = mapCryptedDilithiumKeys.find(id);
+            if (it == mapCryptedDilithiumKeys.end() || it->second.second.empty()) {
+                return std::nullopt;
+            }
+            mig.crypted_secret = it->second.second;
+        }
+        out.dilithium_keys.push_back(std::move(mig));
+    }
     return out;
 }
 
@@ -2471,7 +2475,6 @@ bool LegacyScriptPubKeyMan::DeleteRecords()
 
 util::Result<CDilithiumKey> DescriptorScriptPubKeyMan::DeriveDilithiumKeyAtIndex(int32_t index) const
 {
-    AssertLockHeld(m_storage.GetWalletMutex());
     AssertLockHeld(cs_desc_man);
 
     if (m_storage.HasEncryptionKeys() && m_storage.IsLocked()) {
@@ -2518,10 +2521,15 @@ util::Result<CDilithiumKey> DescriptorScriptPubKeyMan::DeriveDilithiumKeyAtIndex
     return dilithium_key;
 }
 
-util::Result<CDilithiumKey> DescriptorScriptPubKeyMan::GetDilithiumKeyForIndex(int32_t index)
+util::Result<CDilithiumKey> DescriptorScriptPubKeyMan::GetDilithiumKeyForIndex(int32_t index, std::optional<bool> internal_override)
 {
     AssertLockNotHeld(cs_desc_man);
-    LOCK(m_storage.GetWalletMutex());
+    CWallet& wallet = static_cast<CWallet&>(m_storage);
+    LOCK(wallet.cs_wallet);
+    if (wallet.HasDilithiumRoot() || wallet.IsWalletFlagSet(WALLET_FLAG_DILITHIUM_ROOT)) {
+        const bool internal = internal_override.value_or(wallet.IsInternalDescriptorManager(this));
+        return wallet.DeriveDilithiumKeyFromRoot(internal, index);
+    }
     LOCK(cs_desc_man);
     return DeriveDilithiumKeyAtIndex(index);
 }
@@ -2529,94 +2537,73 @@ util::Result<CDilithiumKey> DescriptorScriptPubKeyMan::GetDilithiumKeyForIndex(i
 void DescriptorScriptPubKeyMan::LoadDilithiumNextIndex(int32_t index)
 {
     AssertLockNotHeld(cs_desc_man);
-    LOCK(m_storage.GetWalletMutex());
+    CWallet& wallet = static_cast<CWallet&>(m_storage);
+    LOCK(wallet.cs_wallet);
     LOCK(cs_desc_man);
     m_dilithium_next_index = index;
 }
 
-int32_t DescriptorScriptPubKeyMan::GetDilithiumNextIndex() const
+bool DescriptorScriptPubKeyMan::ResetDilithiumNextIndex(WalletBatch& batch)
 {
+    AssertLockNotHeld(cs_desc_man);
     LOCK(cs_desc_man);
-    return m_dilithium_next_index;
-}
-
-namespace {
-bool ScriptsForDilithiumPubkey(const CDilithiumPubKey& pubkey, CScript& dilithium_spk, CScript& p2mr_spk)
-{
-    if (!pubkey.IsValid()) return false;
-    dilithium_spk = GetScriptForDestination(DilithiumPKHash(pubkey));
-    const CScript leaf = CScript() << ToByteVector(pubkey) << OP_CHECKSIGDILITHIUM;
-    const std::vector<unsigned char> leaf_bytes(leaf.begin(), leaf.end());
-    P2MRBuilder builder;
-    builder.Add(/*depth=*/0, leaf_bytes, TAPROOT_LEAF_TAPSCRIPT);
-    if (!builder.IsValid() || !builder.IsComplete()) return false;
-    builder.Finalize();
-    p2mr_spk = GetScriptForDestination(builder.GetOutput());
+    if (m_dilithium_next_index == 0) {
+        return true;
+    }
+    if (!batch.WriteDilithiumDescriptorIndex(GetID(), 0)) {
+        return false;
+    }
+    m_dilithium_next_index = 0;
     return true;
 }
 
-// Exclusive end of the Dilithium restore window: next_index + keypool gap.
-// FindDilithiumIndexForScript and the fast rescan filter both use this.
-int32_t DilithiumLookaheadEnd(int32_t next_index, int64_t keypool_size)
+util::Result<CDilithiumPubKey> DescriptorScriptPubKeyMan::GenerateNewDilithiumKey(std::optional<bool> internal_override)
 {
-    const int64_t gap = keypool_size > 0 ? keypool_size : 1;
-    const int64_t window_end_64 = static_cast<int64_t>(next_index) + gap;
-    if (window_end_64 > static_cast<int64_t>(std::numeric_limits<int32_t>::max())) {
-        return std::numeric_limits<int32_t>::max();
-    }
-    return static_cast<int32_t>(window_end_64);
-}
-} // namespace
-
-util::Result<CDilithiumPubKey> DescriptorScriptPubKeyMan::GenerateNewDilithiumKey()
-{
-    // Keep generation serialized with imports and recovery for the entire
-    // operation. The wallet-wide lookup acquires manager locks one at a time.
     AssertLockNotHeld(cs_desc_man);
-    LOCK(m_storage.GetWalletMutex());
+    CWallet& wallet = static_cast<CWallet&>(m_storage);
+    LOCK(wallet.cs_wallet);
 
-    // The Dilithium sequence has its own counter (Quarks F2.5). Wallets that
-    // predate the counter derived from the shared next_index, and
-    // recoverdilithiumkeys materializes indexes ahead of the counter, so
-    // skip indexes whose keys exist rather than fail. The check has to be
-    // wallet-wide: loaded key records do not say which manager derived them
-    // and land in an arbitrary manager, so after a reload this manager's own
-    // maps miss keys it derived (plaintext wallets then fail the
-    // no-overwrite store, encrypted wallets silently re-issue an address).
-    // Every skipped index matches a distinct existing key, so the loop ends
-    // after at most as many iterations as the wallet has Dilithium keys.
+    const bool use_root = wallet.HasDilithiumRoot() || wallet.IsWalletFlagSet(WALLET_FLAG_DILITHIUM_ROOT);
+    const bool internal = use_root ? internal_override.value_or(wallet.IsInternalDescriptorManager(this)) : false;
+
+    // The wallet lock serializes generation, imports and recovery across all
+    // managers. Hold this manager's lock only for derivation/index persistence
+    // and key storage. The wallet-wide lookup must run without a manager lock:
+    // otherwise receive and change generation acquire the managers in opposite
+    // orders and abort DEBUG_LOCKORDER builds.
     while (true) {
-        std::optional<WalletBatch> batch;
         CDilithiumKey key;
         {
             LOCK(cs_desc_man);
             const int32_t index = m_dilithium_next_index;
-            if (index < 0) {
+            if (index < 0 || index == std::numeric_limits<int32_t>::max()) {
                 return util::Error{_("Error: Dilithium key index space exhausted")};
             }
-            auto key_res = DeriveDilithiumKeyAtIndex(index);
+            auto key_res = use_root
+                ? wallet.DeriveDilithiumKeyFromRoot(internal, index)
+                : DeriveDilithiumKeyAtIndex(index);
             if (!key_res) return util::Error{util::ErrorString(key_res)};
-            key = std::move(*key_res);
+            key = std::move(key_res.value());
 
-            batch.emplace(m_storage.GetDatabase());
+            WalletBatch batch(m_storage.GetDatabase());
             m_dilithium_next_index = index + 1;
-            if (!batch->WriteDilithiumDescriptorIndex(GetID(), m_dilithium_next_index)) {
+            if (!batch.WriteDilithiumDescriptorIndex(GetID(), m_dilithium_next_index)) {
                 return util::Error{_("Error: Failed to persist Dilithium key index")};
             }
         }
 
-        const CDilithiumPubKey dilithium_pubkey = key.GetPubKey();
-        const CKeyID keyid{dilithium_pubkey.GetID()};
-
-        if (m_storage.HaveDilithiumKeyAnywhere(keyid)) {
-            continue; // Already materialized; held by this or another manager.
-        }
+        const CDilithiumPubKey pubkey = key.GetPubKey();
+        const CKeyID keyid{pubkey.GetID()};
+        // Loaded key records can reside in a different manager. Skip every
+        // materialized key, including scan-aheads, without reissuing addresses.
+        if (m_storage.HaveDilithiumKeyAnywhere(keyid)) continue;
 
         LOCK(cs_desc_man);
-        if (!AddDilithiumKeyWithDB(*batch, key, keyid)) {
+        WalletBatch batch(m_storage.GetDatabase());
+        if (!AddDilithiumKeyWithDB(batch, key, keyid)) {
             return util::Error{_("Error: Failed to store Dilithium key")};
         }
-        return dilithium_pubkey;
+        return pubkey;
     }
 }
 
@@ -2627,14 +2614,10 @@ util::Result<CTxDestination> DescriptorScriptPubKeyMan::GetNewDestination(const 
         return util::Error{_("No addresses available")};
     }
     if (type == OutputType::DILITHIUM_LEGACY) {
-        AssertLockNotHeld(cs_desc_man);
-        LOCK(m_storage.GetWalletMutex());
         {
             LOCK(cs_desc_man);
             assert(m_wallet_descriptor.descriptor->IsSingleType());
-            const auto desc_addr_type = m_wallet_descriptor.descriptor->GetOutputType();
-            assert(desc_addr_type);
-            if (*desc_addr_type != OutputType::LEGACY) {
+            if (m_wallet_descriptor.descriptor->GetOutputType() != OutputType::LEGACY) {
                 return util::Error{_("Error: Descriptor type is not compatible with requested Dilithium address type")};
             }
         }
@@ -2720,7 +2703,7 @@ bool DescriptorScriptPubKeyMan::CheckDecryptionKey(const CKeyingMaterial& master
             break;
         }
         const CKeyID& keyid = entry.first;
-        const std::vector<unsigned char>& crypted_secret = entry.second;
+        const std::vector<unsigned char>& crypted_secret = entry.second.second;
         CDilithiumKey key;
         if (!DecryptDilithiumKey(master_key, crypted_secret, keyid, key)) {
             keyFail = true;
@@ -2768,7 +2751,7 @@ bool DescriptorScriptPubKeyMan::Encrypt(const CKeyingMaterial& master_key, Walle
         if (!EncryptDilithiumSecret(master_key, secret, DeriveDilithiumKeyIV(keyid), crypted_secret)) {
             return false;
         }
-        m_map_crypted_dilithium_keys[keyid] = crypted_secret;
+        m_map_crypted_dilithium_keys[keyid] = make_pair(CPubKey(), crypted_secret);
         if (!batch->WriteCryptedDilithiumKeyByID(keyid, crypted_secret, CKeyMetadata(GetTime()))) {
             return false;
         }
@@ -2779,14 +2762,10 @@ bool DescriptorScriptPubKeyMan::Encrypt(const CKeyingMaterial& master_key, Walle
 
 util::Result<CTxDestination> DescriptorScriptPubKeyMan::GetReservedDestination(const OutputType type, bool internal, int64_t& index, CKeyPool& keypool)
 {
+    // This reservation uses the ECDSA descriptor index. Dilithium keys have
+    // their own non-returnable sequence and cannot use that keypool contract.
     if (type == OutputType::DILITHIUM_LEGACY) {
-        // Dilithium generation checks every manager before storing a key.
-        AssertLockNotHeld(cs_desc_man);
-        LOCK(m_storage.GetWalletMutex());
-        auto op_dest = GetNewDestination(type);
-        LOCK(cs_desc_man);
-        index = m_wallet_descriptor.next_index - 1;
-        return op_dest;
+        return util::Error{_("Error: dilithium-legacy addresses cannot be reserved from the keypool")};
     }
     LOCK(cs_desc_man);
     auto op_dest = GetNewDestination(type);
@@ -2916,7 +2895,7 @@ std::map<DilithiumPKHash, CDilithiumKey> DescriptorScriptPubKeyMan::GetDilithium
         for (const auto& key_pair : m_map_crypted_dilithium_keys) {
             CDilithiumKey key;
             if (m_storage.WithEncryptionKey([&](const CKeyingMaterial& encryption_key) {
-                    return DecryptDilithiumKey(encryption_key, key_pair.second, key_pair.first, key);
+                    return DecryptDilithiumKey(encryption_key, key_pair.second.second, key_pair.first, key);
                 })) {
                 DilithiumPKHash dilithium_hash;
                 std::memcpy(dilithium_hash.begin(), key_pair.first.begin(), 20);
@@ -3018,80 +2997,6 @@ std::vector<WalletDestination> DescriptorScriptPubKeyMan::MarkUnusedAddresses(co
     return result;
 }
 
-std::optional<int32_t> DescriptorScriptPubKeyMan::FindDilithiumIndexForScript(const CScript& script)
-{
-    std::vector<std::vector<unsigned char>> solutions;
-    const TxoutType type = Solver(script, solutions);
-    if (type != TxoutType::DILITHIUM_PUBKEYHASH && type != TxoutType::WITNESS_V2_P2MR) {
-        return std::nullopt;
-    }
-
-    LOCK(m_storage.GetWalletMutex());
-    LOCK(cs_desc_man);
-    if (m_dilithium_next_index < 0) return std::nullopt;
-
-    // Same gap the descriptor keypool uses for ECDSA lookahead. A script
-    // further ahead than that was not issued from this counter.
-    const int32_t window_end = DilithiumLookaheadEnd(m_dilithium_next_index, m_keypool_size);
-
-    // A script already compared on an earlier output is a map lookup. Filling
-    // the window here would re-derive a key per output during a rescan.
-    if (m_dilithium_script_index.find(script) == m_dilithium_script_index.end()) {
-        while (m_dilithium_script_cache_end < window_end) {
-            const int32_t index = m_dilithium_script_cache_end;
-            auto key_res = DeriveDilithiumKeyAtIndex(index);
-            if (!key_res) return std::nullopt; // Locked, or no descriptor key.
-            CScript dilithium_spk;
-            CScript p2mr_spk;
-            if (!ScriptsForDilithiumPubkey(key_res->GetPubKey(), dilithium_spk, p2mr_spk)) return std::nullopt;
-            m_dilithium_script_index.emplace(std::move(dilithium_spk), index);
-            m_dilithium_script_index.emplace(std::move(p2mr_spk), index);
-            m_dilithium_script_cache_end = index + 1;
-            if (m_dilithium_script_index.count(script) != 0) break;
-        }
-    }
-
-    const auto it = m_dilithium_script_index.find(script);
-    if (it == m_dilithium_script_index.end() || it->second < m_dilithium_next_index || it->second >= window_end) {
-        return std::nullopt;
-    }
-    return it->second;
-}
-
-int32_t DescriptorScriptPubKeyMan::AppendDilithiumLookaheadScripts(int32_t already, std::vector<CScript>& out) const
-{
-    LOCK(m_storage.GetWalletMutex());
-    LOCK(cs_desc_man);
-    if (m_dilithium_next_index < 0) return already;
-
-    const int32_t window_end = DilithiumLookaheadEnd(m_dilithium_next_index, m_keypool_size);
-    int32_t index = already > m_dilithium_next_index ? already : m_dilithium_next_index;
-    while (index < window_end) {
-        const auto key_res = DeriveDilithiumKeyAtIndex(index);
-        if (!key_res) return index; // Locked, or no descriptor key.
-        CScript dilithium_spk;
-        CScript p2mr_spk;
-        if (!ScriptsForDilithiumPubkey(key_res->GetPubKey(), dilithium_spk, p2mr_spk)) return index;
-        out.emplace_back(std::move(dilithium_spk));
-        out.emplace_back(std::move(p2mr_spk));
-        ++index;
-    }
-    return window_end;
-}
-
-void DescriptorScriptPubKeyMan::CommitDilithiumNextIndex(int32_t index)
-{
-    AssertLockNotHeld(cs_desc_man);
-    LOCK(m_storage.GetWalletMutex());
-    LOCK(cs_desc_man);
-    if (index <= m_dilithium_next_index) return;
-    WalletBatch batch(m_storage.GetDatabase());
-    if (!batch.WriteDilithiumDescriptorIndex(GetID(), index)) {
-        throw std::runtime_error(std::string(__func__) + ": writing Dilithium key index failed");
-    }
-    m_dilithium_next_index = index;
-}
-
 void DescriptorScriptPubKeyMan::AddDescriptorKey(const CKey& key, const CPubKey &pubkey)
 {
     LOCK(cs_desc_man);
@@ -3159,12 +3064,23 @@ bool DescriptorScriptPubKeyMan::AddDilithiumKeyWithDB(WalletBatch& batch, const 
             return false;
         }
 
-        m_map_crypted_dilithium_keys[keyid] = crypted_secret;
-        return batch.WriteCryptedDilithiumKeyByID(keyid, crypted_secret, CKeyMetadata(GetTime()));
+        m_map_crypted_dilithium_keys[keyid] = make_pair(CPubKey(), crypted_secret);
+        if (!batch.WriteCryptedDilithiumKeyByID(keyid, crypted_secret, CKeyMetadata(GetTime()))) {
+            // The index was already bumped. Leaving the key in memory makes
+            // HaveDilithiumKey true, so recoverdilithiumkeys in this session
+            // skips the store and still writes a P2MR row the reload cannot spend.
+            m_map_crypted_dilithium_keys.erase(keyid);
+            return false;
+        }
+        return true;
     } else {
         m_map_dilithium_keys[keyid] = key;
         const CPrivKey dilithium_privkey(key.begin(), key.end());
-        return batch.WriteDilithiumKeyByID(keyid, dilithium_privkey, CKeyMetadata(GetTime()));
+        if (!batch.WriteDilithiumKeyByID(keyid, dilithium_privkey, CKeyMetadata(GetTime()))) {
+            m_map_dilithium_keys.erase(keyid);
+            return false;
+        }
+        return true;
     }
 }
 
@@ -3183,7 +3099,7 @@ bool DescriptorScriptPubKeyMan::GetDilithiumKey(const CKeyID& keyid, CDilithiumK
     auto mi = m_map_crypted_dilithium_keys.find(keyid);
     if (mi != m_map_crypted_dilithium_keys.end()) {
         if (m_storage.HasEncryptionKeys() && !m_storage.IsLocked()) {
-            const std::vector<unsigned char>& crypted_secret = mi->second;
+            const std::vector<unsigned char>& crypted_secret = mi->second.second;
             return m_storage.WithEncryptionKey([&](const CKeyingMaterial& encryption_key) {
                 return DecryptDilithiumKey(encryption_key, crypted_secret, keyid, key);
             });
@@ -3207,7 +3123,8 @@ bool DescriptorScriptPubKeyMan::HaveDilithiumKey(const CKeyID& keyid) const
 bool DescriptorScriptPubKeyMan::AddDilithiumKeyPubKey(const CDilithiumKey& key)
 {
     AssertLockNotHeld(cs_desc_man);
-    LOCK(m_storage.GetWalletMutex());
+    CWallet& wallet = static_cast<CWallet&>(m_storage);
+    LOCK(wallet.cs_wallet);
     LOCK(cs_desc_man);
     WalletBatch batch(m_storage.GetDatabase());
     CDilithiumPubKey dilithium_pubkey = key.GetPubKey();
@@ -3236,7 +3153,8 @@ void DescriptorScriptPubKeyMan::UpdateTimeFirstKey(int64_t nCreateTime)
 bool DescriptorScriptPubKeyMan::LoadDilithiumKey(const CDilithiumKey& key)
 {
     AssertLockNotHeld(cs_desc_man);
-    LOCK(m_storage.GetWalletMutex());
+    CWallet& wallet = static_cast<CWallet&>(m_storage);
+    LOCK(wallet.cs_wallet);
     LOCK(cs_desc_man);
     // For descriptor wallets, we just store the key in memory
     // The key will be persisted when the wallet is saved
@@ -3249,12 +3167,13 @@ bool DescriptorScriptPubKeyMan::LoadDilithiumKey(const CDilithiumKey& key)
 bool DescriptorScriptPubKeyMan::LoadCryptedDilithiumKey(const CKeyID& keyid, const std::vector<unsigned char>& vchCryptedSecret, bool checksum_valid)
 {
     AssertLockNotHeld(cs_desc_man);
-    LOCK(m_storage.GetWalletMutex());
+    CWallet& wallet = static_cast<CWallet&>(m_storage);
+    LOCK(wallet.cs_wallet);
     LOCK(cs_desc_man);
     if (!checksum_valid) {
         m_decryption_thoroughly_checked = false;
     }
-    m_map_crypted_dilithium_keys[keyid] = vchCryptedSecret;
+    m_map_crypted_dilithium_keys[keyid] = std::make_pair(CPubKey(), vchCryptedSecret);
     return true;
 }
 

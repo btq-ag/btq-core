@@ -141,6 +141,17 @@ class WalletP2MRBackupTest(BTQTestFramework):
         imported_desc = seed.importdescriptors(requests)
         for row in imported_desc:
             assert_equal(row.get("error"), None)
+        # Issue #354: secp256k1 descriptors alone must not reproduce Dilithium keys
+        # derived from the source wallet's independent post-quantum root.
+        ecdsa_only_scan = {row["address"] for row in seed.recoverdilithiumkeys(0, 5)}
+        assert plain_a["address"] not in ecdsa_only_scan
+        assert plain_b["address"] not in ecdsa_only_scan
+
+        root_info = source.getdilithiumroot()
+        imported_root = seed.importdilithiumroot(root_info["root"])
+        assert_equal(imported_root["root_id"], root_info["root_id"])
+        assert_equal(imported_root["replaced"], False)
+
         scanned = {row["address"] for row in seed.recoverdilithiumkeys(0, 5)}
         assert plain_a["address"] in scanned
         assert plain_b["address"] in scanned
@@ -155,9 +166,11 @@ class WalletP2MRBackupTest(BTQTestFramework):
         for address in (plain_a["address"], multi["address"]):
             info = seed.getaddressinfo(address)
             assert_equal(info["ismine"], True)
+        # The seed import has both the Dilithium key and the x-only key,
+        # so the hybrid leaf is spendable.
         hybrid_info = seed.getaddressinfo(hybrid["address"])
-        assert_equal(hybrid_info["ismine"], False)
-        assert_equal(hybrid_info["iswatchonly"], True)
+        assert_equal(hybrid_info["ismine"], True)
+        assert_equal(hybrid_info["iswatchonly"], False)
 
         # A wallet created blank stays blank after importdescriptors, so it
         # cannot derive its own P2MR change output. Hand it one.

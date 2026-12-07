@@ -93,10 +93,10 @@ static void ECDSAVerify(benchmark::Bench& bench)
 }
 
 // The two benchmarks above measure the signature primitives in isolation.
-// P2MR signature checks are bounded by m_validation_weight_left.
-// DILITHIUM_SIGOP_COST still applies to legacy, P2SH, and witness-v0
-// scripts via GetSigOpCount. The benchmarks below run complete inputs
-// through VerifyScript:
+// From DEPLOYMENT_DILITHIUM_LIMITS onward, P2MR signature checks are bounded
+// by m_validation_weight_left. DILITHIUM_SIGOP_COST still applies to legacy,
+// P2SH, and witness-v0 scripts via GetSigOpCount. The benchmarks below run
+// complete inputs through VerifyScript:
 //
 //     ./src/bench/bench_btq -filter='(P2MRDilithium|P2WPKHECDSA)Input'
 //

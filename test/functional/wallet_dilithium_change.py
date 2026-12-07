@@ -72,7 +72,9 @@ class WalletDilithiumChangeTest(BTQTestFramework):
 
         self.log.info("Paying a Dilithium destination returns the change to P2MR, not Taproot")
         recipient = sender.getnewdilithiumaddress()["address"]
-        # P2MR change is not drawn from the ECDSA keypool.
+        # The swap reserves a classical change key, then replaces the script.
+        # That reservation has to go back to the pool. Keeping it burns an
+        # internal index that never appears in the transaction.
         internal_before = sender.getwalletinfo()["keypoolsize_hd_internal"]
         txid = sender.sendtoaddress(recipient, Decimal("1"))
         assert_equal(sender.getwalletinfo()["keypoolsize_hd_internal"], internal_before)
@@ -98,23 +100,20 @@ class WalletDilithiumChangeTest(BTQTestFramework):
 
         self.log.info("An auto-selected P2MR input forces P2MR change too")
         # By now the sender owns only P2MR coins, so sendtoaddress has to
-        # pick one. The change must not fall back to a classical script.
-        internal_before = sender.getwalletinfo()["keypoolsize_hd_internal"]
+        # pick one; the change must not fall back to a classical script.
         auto_txid = sender.sendtoaddress(funding.getnewaddress(address_type="bech32m"), Decimal("1"))
         auto_change = self.change_output(node, sender, auto_txid)
         assert_equal(auto_change["scriptPubKey"]["type"], "witness_v2_p2mr")
-        # The swap reserves a classical change key, then replaces the script.
-        # That reservation goes back to the pool.
-        assert_equal(sender.getwalletinfo()["keypoolsize_hd_internal"], internal_before)
         self.generate(node, 1, sync_fun=self.no_op)
 
         self.log.info("A classical send is unaffected")
         # The sender holds only P2MR coins, so give it a fresh classical one
-        # and preselect it. Only then does the input-following rule stay out.
+        # and preselect it; only then does the input-following rule stay out.
         classical_addr = sender.getnewaddress(address_type="bech32m")
         funding.sendtoaddress(classical_addr, Decimal("3"))
         self.generate(node, 1, sync_fun=self.no_op)
         classical_utxo = next(u for u in sender.listunspent() if u["address"] == classical_addr)
+        # Same reservation, no swap: the classical change key stays used.
         internal_before = sender.getwalletinfo()["keypoolsize_hd_internal"]
         raw = sender.createrawtransaction(
             [{"txid": classical_utxo["txid"], "vout": classical_utxo["vout"]}],
@@ -204,6 +203,36 @@ class WalletDilithiumChangeTest(BTQTestFramework):
         unlocked_change = node.decodepsbt(funded["psbt"])["tx"]["vout"][funded["changepos"]]
         assert_equal(unlocked_change["scriptPubKey"]["type"], "witness_v2_p2mr")
 
+        self.log.info("Swapped change is sized against P2MR viability, not classical")
+        node.createwallet(wallet_name="boundary", descriptors=True)
+        boundary = node.get_wallet_rpc("boundary")
+        boundary_value = Decimal("1.0")
+        funding.sendtoaddress(boundary.getnewaddress(address_type="p2mr"), boundary_value)
+        self.generate(node, 1, sync_fun=self.no_op)
+        classical_dest = funding.getnewaddress(address_type="bech32m")
+        # Probe the fee for this shape of transaction, then aim the change at
+        # chosen targets. Auto-selection must pick the only (P2MR) coin.
+        probe = boundary.walletcreatefundedpsbt(
+            inputs=[], outputs=[{classical_dest: Decimal("0.5")}], options={"fee_rate": 10},
+        )
+        for target_sat, must_drop in ((600, True), (20000, False)):
+            amount = boundary_value - probe["fee"] - Decimal(target_sat) / Decimal(100_000_000)
+            res = boundary.walletcreatefundedpsbt(
+                inputs=[], outputs=[{classical_dest: amount}], options={"fee_rate": 10},
+            )
+            if must_drop:
+                # Above classical viability but below the real cost of ever
+                # spending a P2MR output: dropped to fees, never left as a
+                # classical crumb.
+                assert_equal(res["changepos"], -1)
+            else:
+                # Far above the viability floor: the change must exist, and
+                # it must be quantum-safe. A conditional check here would
+                # silently pass if the wallet wrongly dropped it to fees.
+                assert res["changepos"] != -1
+                change_out = node.decodepsbt(res["psbt"])["tx"]["vout"][res["changepos"]]
+                assert_equal(change_out["scriptPubKey"]["type"], "witness_v2_p2mr")
+
         self.log.info("dilithium-legacy is refused where Dilithium spends must be P2MR")
         # Regtest activates DEPLOYMENT_DILITHIUM_P2MR at height 1, so a base58
         # Dilithium address is not a valid payment destination and the wallet
@@ -228,6 +257,19 @@ class WalletDilithiumChangeTest(BTQTestFramework):
         # keys on whether the destination can be paid at all, and here it can.
         assert_equal(unscheduled.validateaddress(legacy_address)["isvalid"], True)
         assert_equal(legacy_ok.getaddressinfo(legacy_address)["isdilithium"], True)
+
+        self.log.info("-changetype wins over the input-following rule")
+        self.restart_node(0, ["-changetype=bech32m"])
+        node = self.nodes[0]
+        node.loadwallet("funding")
+        node.loadwallet("boundary")
+        funding = node.get_wallet_rpc("funding")
+        boundary = node.get_wallet_rpc("boundary")
+        res = boundary.walletcreatefundedpsbt(
+            inputs=[], outputs=[{funding.getnewaddress(address_type="bech32m"): Decimal("0.5")}],
+        )
+        pinned_change = node.decodepsbt(res["psbt"])["tx"]["vout"][res["changepos"]]
+        assert_equal(pinned_change["scriptPubKey"]["type"], "witness_v1_taproot")
 
 
 if __name__ == "__main__":

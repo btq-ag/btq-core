@@ -150,10 +150,11 @@ std::set<CKeyID> GetP2MRDilithiumKeyIDs(const std::vector<P2MRTreeLeaf>& leaves)
             }
             break;
         default: {
-            // Threshold accumulator leaves spell out their key checks opcode by
-            // opcode, so Solver does not recognize them as a template.
+            // Threshold accumulator and hybrid leaves spell out their key
+            // checks opcode by opcode, so Solver does not recognize them.
             const P2MRDilithiumLeafPolicy policy = ParseP2MRDilithiumLeaf(script);
-            if (policy.type != P2MRLeafTemplate::THRESHOLD_ACCUMULATOR) break;
+            if (policy.type != P2MRLeafTemplate::THRESHOLD_ACCUMULATOR &&
+                policy.type != P2MRLeafTemplate::HYBRID_DILITHIUM_SCHNORR) break;
             for (const CDilithiumPubKey& pubkey : policy.pubkeys) {
                 AddDilithiumKeyIDFromPubKey(pubkey, key_ids);
             }
@@ -175,6 +176,12 @@ void AddP2MRXOnlyKeys(const CScript& script, std::set<XOnlyPubKey>& out)
 {
     if (script.size() == 34 && script[0] == XOnlyPubKey::size() && script[33] == OP_CHECKSIG) {
         AddXOnlyKeyIfValid(Span<const unsigned char>{script.data() + 1, XOnlyPubKey::size()}, out);
+    }
+
+    // The hybrid Dilithium+schnorr leaf also commits to a BIP340 key.
+    const P2MRDilithiumLeafPolicy policy = ParseP2MRDilithiumLeaf(script);
+    for (const XOnlyPubKey& pubkey : policy.schnorr_pubkeys) {
+        if (pubkey.IsFullyValid()) out.insert(pubkey);
     }
 
     const auto multi_a = MatchMultiA(script);
@@ -283,6 +290,15 @@ bool IsP2MRLeafSpendable(const CWallet& wallet, const P2MRTreeLeaf& leaf)
     if (IsOpTrueLeaf(leaf)) return true;
     if (leaf.leaf_version != TAPROOT_LEAF_TAPSCRIPT) return false;
     const CScript script{leaf.script.begin(), leaf.script.end()};
+    const P2MRDilithiumLeafPolicy policy = ParseP2MRDilithiumLeaf(script);
+    if (policy.type == P2MRLeafTemplate::HYBRID_DILITHIUM_SCHNORR) {
+        // The hybrid leaf needs both signatures, so it is only spendable when
+        // the wallet holds both keys.
+        CKeyID keyid;
+        const uint160 id = policy.pubkeys[0].GetID();
+        std::copy(id.begin(), id.end(), keyid.begin());
+        return WalletHaveDilithiumKey(wallet, keyid) && WalletHaveXOnlyKey(wallet, policy.schnorr_pubkeys[0]);
+    }
     return IsXOnlyLeafSpendable(wallet, script) || IsDilithiumLeafSpendable(wallet, script);
 }
 
@@ -482,11 +498,14 @@ std::optional<P2MREntry> GetP2MRByDestination(const CWallet& wallet, const CTxDe
 {
     AssertLockHeld(wallet.cs_wallet);
     if (!std::holds_alternative<WitnessV2P2MR>(dest)) return std::nullopt;
-    // Metadata is stored on this destination's address-book entry, so decode
-    // those rows only instead of every record in the wallet.
-    const CScript script = GetScriptForDestination(dest);
-    for (auto& entry : ListP2MRForDestination(wallet, dest)) {
-        if (entry.script_pub_key == script) return entry;
+    // Metadata is keyed by destination, so decode only this destination's
+    // rows instead of every record in the wallet.
+    const auto* entries = wallet.GetP2MRMetadataForDest(dest);
+    if (!entries) return std::nullopt;
+    for (const auto& [rid, raw] : *entries) {
+        UniValue meta;
+        if (!DecodeMetadata(raw, meta)) continue;
+        return MetadataToEntry(dest, meta, rid);
     }
     return std::nullopt;
 }
@@ -499,71 +518,55 @@ std::optional<P2MREntry> GetP2MRByScript(const CWallet& wallet, const CScript& s
     return GetP2MRByDestination(wallet, dest);
 }
 
+//! True when one Dilithium signature spends the leaf. Hybrid leaves set m
+//! to 1 and are excluded: they still need the schnorr key.
+static bool DilithiumLeafSpendsWithoutSchnorr(const CScript& script)
+{
+    const P2MRDilithiumLeafPolicy policy = ParseP2MRDilithiumLeaf(script);
+    switch (policy.type) {
+    case P2MRLeafTemplate::SINGLE_CHECKSIGDILITHIUM:
+        return true;
+    case P2MRLeafTemplate::CHECKMULTISIGDILITHIUM:
+    case P2MRLeafTemplate::THRESHOLD_ACCUMULATOR:
+        return policy.m == 1;
+    case P2MRLeafTemplate::HYBRID_DILITHIUM_SCHNORR:
+    case P2MRLeafTemplate::UNKNOWN:
+        break;
+    }
+    std::vector<std::vector<unsigned char>> solutions;
+    const TxoutType which_type = Solver(script, solutions);
+    return which_type == TxoutType::DILITHIUM_PUBKEYHASH ||
+           which_type == TxoutType::DILITHIUM_WITNESS_V0_KEYHASH;
+}
+
 std::optional<CKeyID> GetSingleDilithiumKeyIDForP2MR(const CWallet& wallet, const CTxDestination& dest)
 {
     AssertLockHeld(wallet.cs_wallet);
     auto entry = GetP2MRByDestination(wallet, dest);
     if (!entry) return std::nullopt;
+    // A message signature only proves the Dilithium key. That matches the
+    // address when some leaf can be spent with that key alone: a single-key
+    // leaf, a 1-of-1 threshold or checkmultisig, or a pubkey-hash leaf.
+    // A hybrid leaf also needs its schnorr key, so it does not count. An OR
+    // that still has a dilithium-only leaf stays signable.
+    bool spendable_alone = false;
+    for (const P2MRTreeLeaf& leaf : entry->tree) {
+        if (leaf.leaf_version != TAPROOT_LEAF_TAPSCRIPT) continue;
+        if (DilithiumLeafSpendsWithoutSchnorr(CScript{leaf.script.begin(), leaf.script.end()})) {
+            spendable_alone = true;
+            break;
+        }
+    }
+    if (!spendable_alone) return std::nullopt;
     const auto key_ids = GetP2MRDilithiumKeyIDs(entry->tree);
     if (key_ids.size() != 1) return std::nullopt;
     return *key_ids.begin();
 }
 
-std::vector<P2MRTreeLeaf> SingleKeyDilithiumLeaves(const CDilithiumPubKey& pubkey)
-{
-    const CScript leaf_script = CScript() << ToByteVector(pubkey) << OP_CHECKSIGDILITHIUM;
-    return {P2MRTreeLeaf{
-        /*depth=*/0,
-        /*leaf_version=*/TAPROOT_LEAF_TAPSCRIPT,
-        /*script=*/std::vector<unsigned char>{leaf_script.begin(), leaf_script.end()},
-    }};
-}
-
-bool DilithiumPubKeyMatchesDestination(const CDilithiumPubKey& pubkey, const CTxDestination& dest)
-{
-    if (!pubkey.IsFullyValid()) return false;
-    // Outside P2MR a Dilithium key hash can be spent only while this network
-    // still allows those payments. Elsewhere nobody can spend coins sent there.
-    if ((std::holds_alternative<DilithiumPKHash>(dest) || std::holds_alternative<DilithiumWitnessV0KeyHash>(dest)) &&
-        !LegacyDilithiumBase58PaymentsAllowed()) {
-        return false;
-    }
-    if (const auto* hash = std::get_if<DilithiumPKHash>(&dest)) {
-        return *hash == DilithiumPKHash{pubkey};
-    }
-    if (const auto* hash = std::get_if<DilithiumWitnessV0KeyHash>(&dest)) {
-        return *hash == DilithiumWitnessV0KeyHash{pubkey};
-    }
-    if (const auto* output = std::get_if<WitnessV2P2MR>(&dest)) {
-        // Any other tree may hold a spend path this key does not sign.
-        auto builder = BuildP2MRTreeChecked(SingleKeyDilithiumLeaves(pubkey));
-        return builder && builder->GetOutput() == *output;
-    }
-    return false;
-}
-
 // --- Signing provider ------------------------------------------------------
 
-static FlatSigningProvider BuildSigningProviderForEntries(const CWallet& wallet, const std::vector<P2MREntry>& entries)
-    EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+static void AddWalletKeysForRequirements(const CWallet& wallet, const P2MRKeyRequirements& requirements, FlatSigningProvider& provider)
 {
-    AssertLockHeld(wallet.cs_wallet);
-    FlatSigningProvider provider;
-    P2MRKeyRequirements requirements;
-    for (const auto& entry : entries) {
-        if (!std::holds_alternative<WitnessV2P2MR>(entry.dest)) continue;
-        const WitnessV2P2MR& output{std::get<WitnessV2P2MR>(entry.dest)};
-        auto builder_res = BuildP2MRTreeChecked(entry.tree);
-        if (!builder_res) continue;
-        // A stored tree with another root cannot spend this output, and it
-        // would replace the tree of an earlier record for the same output.
-        if (!(builder_res->GetOutput() == output)) continue;
-        provider.p2mr_trees[output] = std::move(*builder_res);
-        const auto entry_requirements = GetP2MRKeyRequirements(entry.tree);
-        requirements.dilithium_key_ids.insert(entry_requirements.dilithium_key_ids.begin(), entry_requirements.dilithium_key_ids.end());
-        requirements.xonly_pubkeys.insert(entry_requirements.xonly_pubkeys.begin(), entry_requirements.xonly_pubkeys.end());
-    }
-
     for (ScriptPubKeyMan* spk_man : wallet.GetAllScriptPubKeyMans()) {
         for (const XOnlyPubKey& xonly_pubkey : requirements.xonly_pubkeys) {
             CKey key;
@@ -597,6 +600,36 @@ static FlatSigningProvider BuildSigningProviderForEntries(const CWallet& wallet,
             provider.dilithium_keys.emplace(provider_keyid, std::move(key));
         }
     }
+}
+
+static FlatSigningProvider BuildSigningProviderForEntries(const CWallet& wallet, const std::vector<P2MREntry>& entries)
+    EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    FlatSigningProvider provider;
+    P2MRKeyRequirements requirements;
+    for (const auto& entry : entries) {
+        if (!std::holds_alternative<WitnessV2P2MR>(entry.dest)) continue;
+        const WitnessV2P2MR& output{std::get<WitnessV2P2MR>(entry.dest)};
+        auto builder_res = BuildP2MRTreeChecked(entry.tree);
+        if (!builder_res) continue;
+        // A stored tree with another root cannot spend this output, and it
+        // would replace the tree of an earlier record for the same output.
+        if (!(builder_res->GetOutput() == output)) continue;
+        provider.p2mr_trees[output] = std::move(*builder_res);
+        const auto entry_requirements = GetP2MRKeyRequirements(entry.tree);
+        requirements.dilithium_key_ids.insert(entry_requirements.dilithium_key_ids.begin(), entry_requirements.dilithium_key_ids.end());
+        requirements.xonly_pubkeys.insert(entry_requirements.xonly_pubkeys.begin(), entry_requirements.xonly_pubkeys.end());
+    }
+    AddWalletKeysForRequirements(wallet, requirements, provider);
+    return provider;
+}
+
+FlatSigningProvider BuildP2MRLeafKeyProvider(const CWallet& wallet, const std::vector<P2MRTreeLeaf>& leaves)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    FlatSigningProvider provider;
+    AddWalletKeysForRequirements(wallet, GetP2MRKeyRequirements(leaves), provider);
     return provider;
 }
 
@@ -706,7 +739,14 @@ util::Result<P2MRCreated> CreateSingleLeafDilithiumP2MR(CWallet& wallet,
     if (!pubkey.IsValid()) {
         return util::Error{Untranslated("invalid Dilithium public key")};
     }
-    return CreateP2MR(wallet, SingleKeyDilithiumLeaves(pubkey), label, add_to_address_book, /*allow_trivial_leaves=*/false, created_at);
+    const CScript leaf_script = CScript() << ToByteVector(pubkey) << OP_CHECKSIGDILITHIUM;
+    std::vector<P2MRTreeLeaf> leaves;
+    leaves.push_back(P2MRTreeLeaf{
+        /*depth=*/0,
+        /*leaf_version=*/TAPROOT_LEAF_TAPSCRIPT,
+        /*script=*/std::vector<unsigned char>{leaf_script.begin(), leaf_script.end()},
+    });
+    return CreateP2MR(wallet, leaves, label, add_to_address_book, /*allow_trivial_leaves=*/false, created_at);
 }
 
 bool StoreDilithiumKeyInWallet(CWallet& wallet, const CDilithiumKey& key)
@@ -761,15 +801,11 @@ util::Result<CDilithiumPubKey> GenerateWalletDilithiumPubKey(CWallet& wallet, bo
         return pubkey;
     }
 
-    // Descriptor wallets: derive a deterministic Dilithium key from the active
-    // LEGACY descriptor's private material. Change and return keys come from
-    // the internal manager so they live in their own sequence (Quarks F2.5);
-    // wallets without an internal manager fall back to the external one.
-    ScriptPubKeyMan* spk_man = wallet.GetScriptPubKeyMan(OutputType::LEGACY, internal);
-    if (!spk_man && internal) {
-        spk_man = wallet.GetScriptPubKeyMan(OutputType::LEGACY, /*internal=*/false);
-    }
-    auto* desc = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man);
+    // Descriptor wallets: derive a deterministic Dilithium key from the wallet's
+    // independent PQ root (issue #354), falling back to the legacy descriptor-key
+    // derivation only for pre-root wallets. Change and return keys use the
+    // internal branch so they live in their own sequence (Quarks F2.5).
+    auto* desc = wallet.GetDilithiumDescriptorManager(internal);
     if (!desc) {
         return util::Error{Untranslated("No ScriptPubKeyMan available for Dilithium key generation")};
     }
@@ -779,7 +815,7 @@ util::Result<CDilithiumPubKey> GenerateWalletDilithiumPubKey(CWallet& wallet, bo
     // receive must keep working there. Do NOT fall back to an ephemeral
     // (non-seed-derived) key on failure: such a key would not be recoverable
     // from an HD seed backup and could silently lose funds.
-    return desc->GenerateNewDilithiumKey();
+    return desc->GenerateNewDilithiumKey(internal);
 }
 
 } // namespace
@@ -793,6 +829,27 @@ util::Result<P2MRCreated> CreateDilithiumP2MRReceive(CWallet& wallet,
     auto pubkey = GenerateWalletDilithiumPubKey(wallet, internal);
     if (!pubkey) return util::Error{util::ErrorString(pubkey)};
     return CreateSingleLeafDilithiumP2MR(wallet, *pubkey, label, add_to_address_book);
+}
+
+util::Result<P2MRCreated> CreateHybridDilithiumP2MRReceive(CWallet& wallet,
+                                                           const XOnlyPubKey& schnorr_pubkey,
+                                                           const std::string& label,
+                                                           bool add_to_address_book)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    if (!schnorr_pubkey.IsFullyValid()) {
+        return util::Error{Untranslated("invalid x-only public key")};
+    }
+    auto pubkey = GenerateWalletDilithiumPubKey(wallet, /*internal=*/false);
+    if (!pubkey) return util::Error{util::ErrorString(pubkey)};
+    const CScript leaf_script = GetScriptForHybridDilithiumLeaf(*pubkey, schnorr_pubkey);
+    std::vector<P2MRTreeLeaf> leaves;
+    leaves.push_back(P2MRTreeLeaf{
+        /*depth=*/0,
+        /*leaf_version=*/TAPROOT_LEAF_TAPSCRIPT,
+        /*script=*/std::vector<unsigned char>{leaf_script.begin(), leaf_script.end()},
+    });
+    return CreateP2MR(wallet, leaves, label, add_to_address_book);
 }
 
 util::Result<P2MRCreated> ImportDilithiumKeyAsP2MR(CWallet& wallet,
@@ -816,26 +873,6 @@ util::Result<P2MRCreated> ImportDilithiumKeyAsP2MR(CWallet& wallet,
         return util::Error{Untranslated("Failed to add Dilithium key to wallet")};
     }
     return CreateSingleLeafDilithiumP2MR(wallet, key.GetPubKey(), label, /*add_to_address_book=*/true, created_at);
-}
-
-util::Result<P2MRCreated> RecoverDilithiumKeyAsP2MR(CWallet& wallet,
-                                                    DescriptorScriptPubKeyMan& manager,
-                                                    const CDilithiumKey& key,
-                                                    bool add_to_address_book)
-{
-    AssertLockHeld(wallet.cs_wallet);
-    if (!key.IsValid()) {
-        return util::Error{Untranslated("Invalid Dilithium private key")};
-    }
-    // Store the key into the manager whose sequence derived it, so that
-    // manager's already-materialized check sees the index and skips it when
-    // handing out new addresses. StoreDilithiumKeyInWallet would pick an
-    // arbitrary manager and leave the deriving one blind to the index.
-    if (!WalletHaveDilithiumKey(wallet, CKeyID{key.GetPubKey().GetID()}) &&
-        !manager.AddDilithiumKeyPubKey(key)) {
-        return util::Error{Untranslated("Failed to add Dilithium key to wallet")};
-    }
-    return CreateSingleLeafDilithiumP2MR(wallet, key.GetPubKey(), /*label=*/"", add_to_address_book);
 }
 
 // Put the address book back to the state captured in prior_entry before a
@@ -870,6 +907,26 @@ static bool RestoreAddressBookEntry(CWallet& wallet, const CTxDestination& dest,
         ok &= wallet.DelAddressBook(dest);
     }
     return ok;
+}
+
+util::Result<P2MRCreated> RecoverDilithiumKeyAsP2MR(CWallet& wallet,
+                                                    DescriptorScriptPubKeyMan& manager,
+                                                    const CDilithiumKey& key,
+                                                    bool add_to_address_book)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    if (!key.IsValid()) {
+        return util::Error{Untranslated("Invalid Dilithium private key")};
+    }
+    // Store the key into the manager whose sequence derived it, so that
+    // manager's already-materialized check sees the index and skips it when
+    // handing out new addresses. StoreDilithiumKeyInWallet would pick an
+    // arbitrary manager and leave the deriving one blind to the index.
+    if (!WalletHaveDilithiumKey(wallet, CKeyID{key.GetPubKey().GetID()}) &&
+        !manager.AddDilithiumKeyPubKey(key)) {
+        return util::Error{Untranslated("Failed to add Dilithium key to wallet")};
+    }
+    return CreateSingleLeafDilithiumP2MR(wallet, key.GetPubKey(), /*label=*/"", add_to_address_book);
 }
 
 // Append a rollback failure onto error. The original failure stays at the
@@ -934,10 +991,9 @@ static std::optional<bilingual_str> StoreP2MRRecord(CWallet& wallet, WalletBatch
                                          "failed to persist P2MR metadata");
         }
     } catch (const std::exception& e) {
-        const bilingual_str error = FinishStoreP2MRRecord(wallet, out, prior_entry, write_address_book,
-                                                          std::string{e.what()});
-        if (error.original != e.what()) throw std::runtime_error(error.original);
-        throw;
+        // SetWalletFlagWithDB throws. Roll the address book back and return
+        // the error so CreateP2MR fails closed instead of escaping.
+        return FinishStoreP2MRRecord(wallet, out, prior_entry, write_address_book, e.what());
     }
     return std::nullopt;
 }
@@ -995,8 +1051,6 @@ util::Result<P2MRCreated> CreateP2MR(CWallet& wallet,
             if (auto error = StoreP2MRRecord(wallet, batch, out, restored_label, meta.write(), update_label)) {
                 return util::Error{std::move(*error)};
             }
-            out.reused = true;
-            return out;
         }
         out.reused = true;
         return out;
@@ -1178,7 +1232,7 @@ util::Result<P2MRFunded> FundP2MR(CWallet& wallet,
     if (!tx_res) {
         // Funding failed, so drop what this call just created instead of
         // leaving an orphaned tree and address-book row behind (Quarks
-        // INFO-15). A pre-existing tree that CreateP2MR reused stays, and a
+        // F2.9). A pre-existing tree that CreateP2MR reused stays, and a
         // pre-existing address-book entry is restored rather than deleted.
         if (!created.reused) {
             WalletBatch batch(wallet.GetDatabase(), /*fFlushOnClose=*/false);
@@ -1212,9 +1266,6 @@ util::Result<P2MRSpendUnsigned> CreateP2MRSpend(CWallet& wallet,
     AssertLockHeld(wallet.cs_wallet);
     if (!IsValidDestination(to_dest)) {
         return util::Error{Untranslated("invalid destination address")};
-    }
-    if (change_dest && !std::holds_alternative<WitnessV2P2MR>(*change_dest)) {
-        return util::Error{Untranslated("change_address must be a P2MR address")};
     }
     if (send_amount <= 0) {
         return util::Error{Untranslated("send amount must be positive")};
@@ -1262,38 +1313,39 @@ util::Result<P2MRSpendUnsigned> CreateP2MRSpend(CWallet& wallet,
     }
     out.tx.vout.emplace_back(send_amount, GetScriptForDestination(to_dest));
 
-    // Same gate CreateTransaction uses: an output below GetDustThreshold at
-    // the discard feerate is not relayed. A fixed 546 sat gate would now
-    // emit P2MR change the default node treats as dust.
-    const CAmount p2mr_dust = GetDustThreshold(
-        CTxOut{0, GetScriptForDestination(WitnessV2P2MR{uint256::ONE})},
-        GetDiscardRate(wallet));
-    if (change_dest) {
-        if (change > p2mr_dust) {
-            out.change_dest = *change_dest;
-            out.tx.vout.emplace_back(change, GetScriptForDestination(out.change_dest));
-            out.has_change = true;
-            out.change_amount = change;
+    // Quantum change must clear the same bar as the automatic swap in
+    // CreateTransaction: the P2MR dust threshold plus what spending the
+    // change later will cost at the discard feerate. The old flat 546-sat
+    // gate minted change that cost more to spend than it was worth. The
+    // spent entry's own script stands in for the future change output: the
+    // dust threshold only depends on the 34-byte scriptPubKey, and a fresh
+    // single-leaf change spend costs at most what this entry's spend does.
+    const CTxOut change_prototype{0, target_spk};
+    const CFeeRate discard_feerate = GetDiscardRate(wallet);
+    CAmount min_viable_change = GetDustThreshold(change_prototype, discard_feerate);
+    const int64_t change_spend_size = CalculateMaximumSignedInputSize(change_prototype, &wallet, /*coin_control=*/nullptr);
+    if (change_spend_size > 0) {
+        min_viable_change = std::max(min_viable_change, discard_feerate.GetFee(change_spend_size) + 1);
+    }
+    if (change > min_viable_change) {
+        // Change from a P2MR spend stays quantum-safe (Quarks F2.4); a bech32
+        // change output would move the remainder onto an ECDSA script.
+        // A caller can pass a change address when this wallet cannot derive one.
+        CTxDestination change_out;
+        if (change_dest) {
+            if (!IsValidDestination(*change_dest)) {
+                return util::Error{Untranslated("invalid change address")};
+            }
+            change_out = *change_dest;
+        } else {
+            auto generated = wallet.GetNewChangeDestination(OutputType::P2MR);
+            if (!generated) return util::Error{util::ErrorString(generated)};
+            change_out = *generated;
         }
-    } else if (change > p2mr_dust) {
-        // P2MR change is a new Dilithium key, derived from private key material.
-        if (wallet.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) || wallet.IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET)) {
-            return util::Error{Untranslated("This wallet cannot derive a P2MR change address. Pass change_address.")};
-        }
-        if (wallet.IsLocked()) {
-            return util::Error{Untranslated("Error: Please enter the wallet passphrase with walletpassphrase first.")};
-        }
-        // Change from a P2MR spend stays quantum-safe. A bech32 change
-        // output would move the remainder onto an ECDSA script.
-        auto derived = wallet.GetNewChangeDestination(OutputType::P2MR);
-        if (!derived) return util::Error{util::ErrorString(derived)};
-        out.change_dest = *derived;
-        out.tx.vout.emplace_back(change, GetScriptForDestination(out.change_dest));
+        out.tx.vout.emplace_back(change, GetScriptForDestination(change_out));
         out.has_change = true;
         out.change_amount = change;
     }
-
-
 
     out.p2mr_id = p2mr_id;
     out.input_amount = input_amount;

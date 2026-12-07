@@ -4,6 +4,7 @@
 
 #include <rpc/dilithium.h>
 
+#include <chainparams.h>
 #include <outputtype.h>
 #include <wallet/p2mr.h>
 #include <wallet/rpc/util.h>
@@ -11,6 +12,8 @@
 #include <wallet/wallet.h>
 #include <wallet/walletdb.h>
 #include <crypto/dilithium_key.h>
+#include <crypto/dilithium_wrapper.h>
+#include <support/cleanse.h>
 #include <key_io.h>
 #include <script/dilithium_leaf.h>
 #include <script/script.h>
@@ -194,9 +197,10 @@ RPCHelpMan recoverdilithiumkeys()
     return RPCHelpMan{"recoverdilithiumkeys",
         "\nDerive the Dilithium keys at the given index range of this wallet's deterministic\n"
         "Dilithium key sequence and add any that are missing, each with its single-leaf\n"
-        "P2MR receive destination. Older wallets shared the sequence counter with ECDSA\n"
-        "address derivation, which left Dilithium keys at scattered indexes; this scans a\n"
-        "past or ahead range and recovers them. Descriptor wallets only.\n"
+        "P2MR receive destination. Descriptor wallets with an independent post-quantum root\n"
+        "derive keys from that root (see getdilithiumroot / importdilithiumroot) rather than\n"
+        "from secp256k1 descriptors; pre-root wallets continue to scan their legacy descriptor\n"
+        "sequence. Descriptor wallets only.\n"
         "Run rescanblockchain afterwards to find historical transactions to the recovered\n"
         "addresses.\n"
         "Seed-only recovery does not rebuild hybrid or multi-leaf trees. A hybrid leaf\n"
@@ -248,8 +252,10 @@ RPCHelpMan recoverdilithiumkeys()
                     strprintf("Index range too large (at most %d indexes per call)", MAX_RANGE));
             }
 
-            auto* desc = dynamic_cast<DescriptorScriptPubKeyMan*>(
-                wallet->GetScriptPubKeyMan(OutputType::LEGACY, internal));
+            const bool use_root = wallet->HasDilithiumRoot() || wallet->IsWalletFlagSet(WALLET_FLAG_DILITHIUM_ROOT);
+            auto* desc = use_root
+                ? wallet->GetDilithiumDescriptorManager(internal)
+                : dynamic_cast<DescriptorScriptPubKeyMan*>(wallet->GetScriptPubKeyMan(OutputType::LEGACY, internal));
             if (!desc) {
                 throw JSONRPCError(RPC_WALLET_ERROR,
                     internal ? "No internal descriptor manager available for Dilithium key derivation"
@@ -258,7 +264,7 @@ RPCHelpMan recoverdilithiumkeys()
 
             UniValue result(UniValue::VARR);
             for (int64_t index = start; index <= stop; ++index) {
-                auto key_res = desc->GetDilithiumKeyForIndex(static_cast<int32_t>(index));
+                auto key_res = desc->GetDilithiumKeyForIndex(static_cast<int32_t>(index), internal);
                 if (!key_res) {
                     throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(key_res).original);
                 }
@@ -288,25 +294,123 @@ RPCHelpMan recoverdilithiumkeys()
     };
 }
 
-/**
- * Throw unless `pubkey` alone controls `dest`: only then does a message
- * signature by the key prove control of the address.
- */
-static void EnsureKeyControlsAddress(const CDilithiumPubKey& pubkey, const CTxDestination& dest, bool key_from_wallet)
+RPCHelpMan getdilithiumroot()
 {
-    if (DilithiumPubKeyMatchesDestination(pubkey, dest)) return;
-    if ((std::holds_alternative<DilithiumPKHash>(dest) || std::holds_alternative<DilithiumWitnessV0KeyHash>(dest)) &&
-        !LegacyDilithiumBase58PaymentsAllowed()) {
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
-            "Dilithium key-hash addresses cannot hold spendable coins on this network. Use the key's P2MR address.");
-    }
-    if (key_from_wallet) {
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
-            "Address is not a single-key Dilithium P2MR address, so a message signature does not prove control of it.");
-    }
-    throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, LegacyDilithiumBase58PaymentsAllowed()
-        ? "Dilithium public key does not match the address. The address must be the key's single-key P2MR receive address or its Dilithium key hash."
-        : "Dilithium public key does not match the address. The address must be the key's single-key P2MR receive address.");
+    return RPCHelpMan{"getdilithiumroot",
+        "\nReturn the wallet's independent 32-byte post-quantum Dilithium root secret.\n"
+        "Descriptor wallets derive Dilithium/P2MR keys from this root rather than from\n"
+        "secp256k1 descriptors, so listdescriptors alone is not sufficient to restore\n"
+        "Dilithium keys. Keep this value secret; anyone with it can derive every\n"
+        "Dilithium key produced under this root.\n" +
+        HELP_REQUIRING_PASSPHRASE,
+        {},
+        RPCResult{
+            RPCResult::Type::OBJ, "", "",
+            {
+                {RPCResult::Type::STR_HEX, "root", "The 32-byte post-quantum root secret (64 hex chars)"},
+                {RPCResult::Type::STR_HEX, "root_id", "Domain-separated SHA-256 identifier of the root secret"},
+                {RPCResult::Type::STR, "derivation_path", "Hardened CDilithiumExtKey path template for this network"},
+            }
+        },
+        RPCExamples{
+            HelpExampleCli("getdilithiumroot", "")
+            + HelpExampleRpc("getdilithiumroot", "")
+        },
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
+        {
+            std::shared_ptr<const CWallet> const wallet = GetWalletForJSONRPCRequest(request);
+            if (!wallet) return UniValue::VNULL;
+
+            LOCK(wallet->cs_wallet);
+            if (!wallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "getdilithiumroot requires a descriptor wallet");
+            }
+            if (wallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Private keys are disabled for this wallet");
+            }
+            EnsureWalletIsUnlocked(*wallet);
+
+            if (!wallet->HasDilithiumRoot()) {
+                throw JSONRPCError(RPC_WALLET_ERROR,
+                    "This wallet does not have an independent Dilithium root secret (it uses legacy descriptor-key derivation)");
+            }
+
+            auto root_res = wallet->GetDilithiumRoot();
+            if (!root_res) {
+                throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(root_res).original);
+            }
+
+            const std::string root_hex = HexStr(*root_res);
+            const std::string coin_str = Params().IsTestChain() ? "1'" : "0'";
+            UniValue result(UniValue::VOBJ);
+            result.pushKV("root", root_hex);
+            result.pushKV("root_id", wallet->GetDilithiumRootID().GetHex());
+            result.pushKV("derivation_path", "m/360'/" + coin_str + "/0'/<branch>'/<index>'");
+            return result;
+        },
+    };
+}
+
+RPCHelpMan importdilithiumroot()
+{
+    return RPCHelpMan{"importdilithiumroot",
+        "\nImport an independent 32-byte post-quantum Dilithium root secret into a\n"
+        "descriptor wallet (as exported by getdilithiumroot). Pair with importdescriptors\n"
+        "and recoverdilithiumkeys to restore single-leaf P2MR keys without a wallet.dat\n"
+        "file. Requires a new wallet backup.\n" +
+        HELP_REQUIRING_PASSPHRASE,
+        {
+            {"root", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The 32-byte post-quantum root secret (64 hex chars)"},
+            {"replace", RPCArg::Type::BOOL, RPCArg::Default{false}, "Allow replacing an existing different Dilithium root secret"},
+        },
+        RPCResult{
+            RPCResult::Type::OBJ, "", "",
+            {
+                {RPCResult::Type::STR_HEX, "root_id", "Domain-separated SHA-256 identifier of the imported root secret"},
+                {RPCResult::Type::BOOL, "replaced", "True if an existing different Dilithium root was replaced"},
+            }
+        },
+        RPCExamples{
+            HelpExampleCli("importdilithiumroot", "\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\"")
+            + HelpExampleRpc("importdilithiumroot", "\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\", true")
+        },
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
+        {
+            std::shared_ptr<CWallet> const wallet = GetWalletForJSONRPCRequest(request);
+            if (!wallet) return UniValue::VNULL;
+
+            LOCK(wallet->cs_wallet);
+            if (!wallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "importdilithiumroot requires a descriptor wallet");
+            }
+            if (wallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Cannot import Dilithium root secret to a wallet with private keys disabled");
+            }
+            EnsureWalletIsUnlocked(*wallet);
+
+            const std::string root_hex = request.params[0].get_str();
+            const bool replace = request.params[1].isNull() ? false : request.params[1].get_bool();
+            if (root_hex.size() != BTQ_DILITHIUM_SEED_SIZE * 2 || !IsHex(root_hex)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                    strprintf("Dilithium root must be %u bytes (%u hex characters)",
+                              BTQ_DILITHIUM_SEED_SIZE, BTQ_DILITHIUM_SEED_SIZE * 2));
+            }
+
+            std::vector<unsigned char> parsed = ParseHex(root_hex);
+            CKeyingMaterial root(parsed.begin(), parsed.end());
+            memory_cleanse(parsed.data(), parsed.size());
+
+            auto set_res = wallet->SetDilithiumRoot(root, replace);
+            if (!set_res) {
+                throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(set_res).original);
+            }
+
+            UniValue result(UniValue::VOBJ);
+            result.pushKV("root_id", wallet->GetDilithiumRootID().GetHex());
+            result.pushKV("replaced", *set_res);
+            return result;
+        },
+    };
 }
 
 RPCHelpMan signmessagewithdilithium()
@@ -315,8 +419,7 @@ RPCHelpMan signmessagewithdilithium()
         "\nSign a message with a Dilithium private key.\n"
         "\nThe signature covers a domain-separated hash of the message, not the message\n"
         "bytes, so it can never be a valid transaction signature for the same key.\n"
-        "Signatures produced before this separation existed no longer verify.\n"
-        "\nThe address must be one the key alone controls (see verifymessagewithdilithium).\n",
+        "Signatures produced before this separation existed no longer verify.\n",
         {
             {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "The Dilithium address to use for signing."},
             {"message", RPCArg::Type::STR, RPCArg::Optional::NO, "The message to create a signature of."},
@@ -341,19 +444,16 @@ RPCHelpMan signmessagewithdilithium()
             std::string strMessage = request.params[1].get_str();
 
             CTxDestination dest = DecodeDestination(strAddress);
-            // Prefer P2MR Dilithium receive addresses; historical DilithiumPKHash
-            // destinations remain decodable for message signing even though they
-            // are no longer valid payment destinations.
+            // Prefer P2MR Dilithium receive addresses. A historical DilithiumPKHash
+            // is still this key only while the network allows those payments.
+            // A Dilithium witness-v0 key hash is OP_0 and a 20-byte hash, the same
+            // program as P2WPKH. The Dilithium key cannot spend it, so it never matches.
             CKeyID keyID;
             if (auto p2mr_key = GetSingleDilithiumKeyIDForP2MR(*wallet, dest)) {
                 keyID = *p2mr_key;
-            } else if (std::holds_alternative<DilithiumPKHash>(dest)) {
+            } else if (std::holds_alternative<DilithiumPKHash>(dest) && LegacyDilithiumBase58PaymentsAllowed()) {
                 DilithiumPKHash dilithium_dest = std::get<DilithiumPKHash>(dest);
                 keyID = CKeyID(static_cast<uint160>(dilithium_dest));
-            } else if (std::holds_alternative<DilithiumWitnessV0KeyHash>(dest)) {
-                // For witness addresses, we need to get the underlying key hash
-                DilithiumWitnessV0KeyHash witness_dest = std::get<DilithiumWitnessV0KeyHash>(dest);
-                keyID = CKeyID(static_cast<uint160>(witness_dest));
             } else {
                 throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Address is not a Dilithium key address (use a Dilithium P2MR receive address, or a historical DilithiumPKHash)");
             }
@@ -362,27 +462,28 @@ RPCHelpMan signmessagewithdilithium()
             CDilithiumKey dilithium_key;
             
             bool key_found = false;
-            for (auto& spk_man : wallet->GetAllScriptPubKeyMans()) {
-                if (auto* desc_spk_man = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man)) {
-                    // The descriptor getter reads its key maps under cs_desc_man
-                    // and does not take it itself; the legacy one locks internally.
-                    LOCK(desc_spk_man->cs_desc_man);
-                    if (desc_spk_man->GetDilithiumKey(keyID, dilithium_key)) {
-                        key_found = true;
-                        break;
-                    }
-                } else if (auto* legacy_spk_man = dynamic_cast<LegacyScriptPubKeyMan*>(spk_man)) {
-                    if (legacy_spk_man->GetDilithiumKey(keyID, dilithium_key)) {
-                        key_found = true;
-                        break;
-                    }
-                }
+    auto spk_mans = wallet->GetAllScriptPubKeyMans();
+    for (auto& spk_man : spk_mans) {
+        DescriptorScriptPubKeyMan* desc_spk_man = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man);
+        if (desc_spk_man) {
+            LOCK(desc_spk_man->cs_desc_man);
+            if (desc_spk_man->GetDilithiumKey(keyID, dilithium_key)) {
+                key_found = true;
+                break;
             }
+        }
+        LegacyScriptPubKeyMan* legacy_spk_man = dynamic_cast<LegacyScriptPubKeyMan*>(spk_man);
+        if (legacy_spk_man) {
+            if (legacy_spk_man->GetDilithiumKey(keyID, dilithium_key)) {
+                key_found = true;
+                break;
+            }
+        }
+    }
             
             if (!key_found) {
                 throw JSONRPCError(RPC_WALLET_ERROR, "Dilithium key not found in wallet");
             }
-            EnsureKeyControlsAddress(dilithium_key.GetPubKey(), dest, /*key_from_wallet=*/true);
             
             // Domain-separated: signing a message must not be able to produce a
             // signature that spends the same key's coins. See util/message.h.
@@ -396,28 +497,14 @@ RPCHelpMan signmessagewithdilithium()
     };
 }
 
-static CDilithiumPubKey ParseDilithiumPubKeyParam(const UniValue& param)
-{
-    const auto bytes{TryParseHex<unsigned char>(param.get_str())};
-    if (!bytes || bytes->size() != CDilithiumPubKey::SIZE) {
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
-            strprintf("pubkey must be a %u-byte Dilithium public key in hex", CDilithiumPubKey::SIZE));
-    }
-    const CDilithiumPubKey pubkey{bytes->begin(), bytes->end()};
-    if (!pubkey.IsFullyValid()) {
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid Dilithium public key");
-    }
-    return pubkey;
-}
-
 /**
  * Shared body for the Dilithium message-verification RPCs.
  *
- * verifymessagewithdilithium takes (address, signature, message, pubkey),
- * mirroring the inherited verifymessage. The deprecated
- * verifydilithiumsignature takes (message, address, signature, pubkey).
- * `usage` names the caller's own argument order so a mis-ordered call gets
- * told how to fix itself rather than just "not a Dilithium address".
+ * verifymessagewithdilithium takes (address, signature, message), mirroring the
+ * inherited verifymessage. The deprecated verifydilithiumsignature takes
+ * (message, address, signature). `usage` names the caller's own argument order
+ * so a mis-ordered call gets told how to fix itself rather than just "not a
+ * Dilithium address".
  */
 static UniValue DilithiumVerifyMessage(const JSONRPCRequest& request,
                                        const std::string& strAddress,
@@ -426,22 +513,6 @@ static UniValue DilithiumVerifyMessage(const JSONRPCRequest& request,
                                        const UniValue& pubkey_param,
                                        const char* usage)
 {
-    // With the signer's public key no wallet is consulted, so a verifier
-    // never needs the signer's private key or wallet metadata.
-    if (!pubkey_param.isNull()) {
-        const CTxDestination dest = DecodeDestination(strAddress);
-        if (std::holds_alternative<CNoDestination>(dest)) {
-            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
-                strprintf("Invalid address. Expected argument order: %s", usage));
-        }
-        const CDilithiumPubKey pubkey{ParseDilithiumPubKeyParam(pubkey_param)};
-        EnsureKeyControlsAddress(pubkey, dest, /*key_from_wallet=*/false);
-        if (!DecodeBase64(strSignature)) {
-            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid signature encoding");
-        }
-        return DilithiumMessageVerify(pubkey, strMessage, strSignature);
-    }
-
     // Get the wallet to look up the Dilithium key
     std::shared_ptr<const CWallet> pwallet = GetWalletForJSONRPCRequest(request);
     if (!pwallet) return UniValue::VNULL;
@@ -450,47 +521,89 @@ static UniValue DilithiumVerifyMessage(const JSONRPCRequest& request,
 
     // Decode the address to get the key ID
     CTxDestination dest = DecodeDestination(strAddress);
-    // Prefer P2MR Dilithium receive addresses; historical DilithiumPKHash
-    // destinations remain decodable for message verification even though
-    // they are no longer valid payment destinations.
+    // Prefer P2MR Dilithium receive addresses. A historical DilithiumPKHash
+    // is still this key only while the network allows those payments.
+    // A Dilithium witness-v0 key hash is OP_0 and a 20-byte hash, the same
+    // program as P2WPKH. The Dilithium key cannot spend it, so it never matches.
     CKeyID keyID;
+    bool have_keyid = true;
     if (auto p2mr_key = GetSingleDilithiumKeyIDForP2MR(*pwallet, dest)) {
         keyID = *p2mr_key;
-    } else if (std::holds_alternative<DilithiumPKHash>(dest)) {
+    } else if (std::holds_alternative<DilithiumPKHash>(dest) && LegacyDilithiumBase58PaymentsAllowed()) {
         DilithiumPKHash dilithium_dest = std::get<DilithiumPKHash>(dest);
         keyID = CKeyID(static_cast<uint160>(dilithium_dest));
-    } else if (std::holds_alternative<DilithiumWitnessV0KeyHash>(dest)) {
-        DilithiumWitnessV0KeyHash witness_dest = std::get<DilithiumWitnessV0KeyHash>(dest);
-        keyID = CKeyID(static_cast<uint160>(witness_dest));
-    } else if (std::holds_alternative<WitnessV2P2MR>(dest)) {
-        if (GetP2MRByDestination(*pwallet, dest)) {
-            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
-                "Address is not a single-key Dilithium P2MR address, so a message signature does not prove control of it.");
-        }
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
-            "This wallet does not track that P2MR address. Pass the signer's Dilithium public key "
-            "(see getdilithiumpubkey) to verify without the signer's wallet.");
+    } else if (!pubkey_param.isNull() && std::holds_alternative<WitnessV2P2MR>(dest)) {
+        // A P2MR address this wallet does not track. With an explicit pubkey
+        // the binding is checked below by rebuilding the canonical
+        // single-leaf program instead of through wallet metadata.
+        have_keyid = false;
     } else {
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
             strprintf("Address is not a Dilithium key address (use a Dilithium P2MR receive "
                       "address, or a historical DilithiumPKHash). Expected argument order: %s", usage));
     }
 
-    // Look up the Dilithium key in the wallet
+    // With an explicit pubkey the signature verifies against it directly;
+    // only the address binding is checked. Verification must not need the
+    // signer's private key (Quarks F2.1): neither address form carries the
+    // Dilithium pubkey, so a verifier who is not the signer supplies it here.
+    if (!pubkey_param.isNull()) {
+        const std::string pubkey_hex = pubkey_param.get_str();
+        if (!IsHex(pubkey_hex)) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Dilithium pubkey must be a hex string");
+        }
+        const std::vector<unsigned char> pubkey_bytes = ParseHex(pubkey_hex);
+        const CDilithiumPubKey dilithium_pubkey{Span{pubkey_bytes}};
+        if (!dilithium_pubkey.IsFullyValid()) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid Dilithium public key");
+        }
+        if (have_keyid) {
+            if (CKeyID(dilithium_pubkey.GetID()) != keyID) {
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Dilithium public key does not match the address");
+            }
+        } else {
+            // Untracked P2MR address: it matches the pubkey iff it is the
+            // canonical single-leaf tree over <pubkey> OP_CHECKSIGDILITHIUM,
+            // the form getnewdilithiumaddress creates.
+            const CScript leaf_script = CScript() << ToByteVector(dilithium_pubkey) << OP_CHECKSIGDILITHIUM;
+            std::vector<P2MRTreeLeaf> leaves;
+            leaves.push_back(P2MRTreeLeaf{
+                /*depth=*/0,
+                /*leaf_version=*/TAPROOT_LEAF_TAPSCRIPT,
+                /*script=*/std::vector<unsigned char>{leaf_script.begin(), leaf_script.end()},
+            });
+            auto builder_res = BuildP2MRTreeChecked(leaves);
+            if (!builder_res || !(builder_res->GetOutput() == std::get<WitnessV2P2MR>(dest))) {
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Dilithium public key does not match the address");
+            }
+        }
+        if (!DecodeBase64(strSignature)) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid signature encoding");
+        }
+        // Paired with DilithiumMessageSign, so the domain the signature is
+        // checked against is by construction the one it was made in.
+        return DilithiumMessageVerify(dilithium_pubkey, strMessage, strSignature);
+    }
+
+    // No pubkey given: fall back to the wallet, which stores the full key.
     CDilithiumKey dilithium_key;
     bool key_found = false;
 
     // Try all script pub key managers (both legacy and descriptor)
-    for (auto& spk_man : pwallet->GetAllScriptPubKeyMans()) {
-        if (auto* desc_spk_man = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man)) {
-            // Same as signmessagewithdilithium: the descriptor getter needs
-            // cs_desc_man held by the caller.
+    auto spk_mans = pwallet->GetAllScriptPubKeyMans();
+    for (auto& spk_man : spk_mans) {
+        // Try descriptor wallet first
+        DescriptorScriptPubKeyMan* desc_spk_man = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man);
+        if (desc_spk_man) {
             LOCK(desc_spk_man->cs_desc_man);
             if (desc_spk_man->GetDilithiumKey(keyID, dilithium_key)) {
                 key_found = true;
                 break;
             }
-        } else if (auto* legacy_spk_man = dynamic_cast<LegacyScriptPubKeyMan*>(spk_man)) {
+        }
+        // Try legacy wallet
+        LegacyScriptPubKeyMan* legacy_spk_man = dynamic_cast<LegacyScriptPubKeyMan*>(spk_man);
+        if (legacy_spk_man) {
             if (legacy_spk_man->GetDilithiumKey(keyID, dilithium_key)) {
                 key_found = true;
                 break;
@@ -499,9 +612,7 @@ static UniValue DilithiumVerifyMessage(const JSONRPCRequest& request,
     }
 
     if (!key_found) {
-        throw JSONRPCError(RPC_WALLET_ERROR,
-            "Dilithium key not found in wallet for this address. Pass the signer's Dilithium public key "
-            "to verify without the signer's wallet.");
+        throw JSONRPCError(RPC_WALLET_ERROR, "Dilithium key not found in wallet for this address");
     }
 
     // Get the public key from the Dilithium key
@@ -509,7 +620,6 @@ static UniValue DilithiumVerifyMessage(const JSONRPCRequest& request,
     if (!dilithium_pubkey.IsValid()) {
         throw JSONRPCError(RPC_WALLET_ERROR, "Invalid Dilithium public key");
     }
-    EnsureKeyControlsAddress(dilithium_pubkey, dest, /*key_from_wallet=*/true);
 
     if (!DecodeBase64(strSignature)) {
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid signature encoding");
@@ -533,7 +643,7 @@ RPCHelpMan verifydilithiumsignature()
             {"message", RPCArg::Type::STR, RPCArg::Optional::NO, "The message that was signed."},
             {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "The Dilithium address that signed the message."},
             {"signature", RPCArg::Type::STR, RPCArg::Optional::NO, "The signature to verify (base64 encoded)."},
-            {"pubkey", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "The signer's Dilithium public key (see getdilithiumpubkey). See verifymessagewithdilithium."},
+            {"pubkey", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "The signer's Dilithium public key (hex). When given, verification checks the key against the address and does not need the key in the wallet."},
         },
         RPCResult{
             RPCResult::Type::BOOL, "", "If the signature is verified or not."
@@ -549,7 +659,7 @@ RPCHelpMan verifydilithiumsignature()
                                           /*strSignature=*/request.params[2].get_str(),
                                           /*strMessage=*/request.params[0].get_str(),
                                           /*pubkey_param=*/request.params[3],
-                                          "verifydilithiumsignature \"message\" \"address\" \"signature\" ( \"pubkey\" )");
+                                          "verifydilithiumsignature \"message\" \"address\" \"signature\"");
         },
     };
 }
@@ -559,18 +669,12 @@ RPCHelpMan verifymessagewithdilithium()
     return RPCHelpMan{"verifymessagewithdilithium",
         "\nVerify a message signed with a Dilithium private key.\n"
         "Argument order mirrors verifymessage. Replaces verifydilithiumsignature,\n"
-        "which took the same arguments in a different order and is deprecated.\n"
-        "\nWithout pubkey, the key must be in this wallet. With pubkey, no wallet needs\n"
-        "to be loaded (the node still needs wallet support), and the signature is\n"
-        "checked against that key.\n"
-        "\nEither way the address must be one the key alone controls: its single-key\n"
-        "P2MR receive address, or its Dilithium key hash on a network that still\n"
-        "allows payments to those. Any other address is an error, not false.\n",
+        "which took the same arguments in a different order and is deprecated.\n",
         {
             {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "The Dilithium address that signed the message."},
             {"signature", RPCArg::Type::STR, RPCArg::Optional::NO, "The signature provided by the signer in base 64 encoding (see signmessagewithdilithium)."},
             {"message", RPCArg::Type::STR, RPCArg::Optional::NO, "The message that was signed."},
-            {"pubkey", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "The signer's Dilithium public key in hex (see getdilithiumpubkey)."},
+            {"pubkey", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "The signer's Dilithium public key (hex, see getdilithiumpubkey). When given, verification checks the key against the address and does not need the key in the wallet."},
         },
         RPCResult{
             RPCResult::Type::BOOL, "", "If the signature is verified or not."
@@ -582,11 +686,8 @@ RPCHelpMan verifymessagewithdilithium()
             + HelpExampleCli("signmessagewithdilithium", "\"myaddress\" \"my message\"") +
             "\nVerify the signature\n"
             + HelpExampleCli("verifymessagewithdilithium", "\"myaddress\" \"signature\" \"my message\"") +
-            "\nVerify without the signer's wallet\n"
-            + HelpExampleCli("verifymessagewithdilithium", "\"myaddress\" \"signature\" \"my message\" \"pubkeyhex\"") +
             "\nAs a JSON-RPC call\n"
             + HelpExampleRpc("verifymessagewithdilithium", "\"myaddress\", \"signature\", \"my message\"")
-            + HelpExampleRpc("verifymessagewithdilithium", "\"myaddress\", \"signature\", \"my message\", \"pubkeyhex\"")
         },
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
         {
@@ -595,7 +696,7 @@ RPCHelpMan verifymessagewithdilithium()
                                           /*strSignature=*/request.params[1].get_str(),
                                           /*strMessage=*/request.params[2].get_str(),
                                           /*pubkey_param=*/request.params[3],
-                                          "verifymessagewithdilithium \"address\" \"signature\" \"message\" ( \"pubkey\" )");
+                                          "verifymessagewithdilithium \"address\" \"signature\" \"message\"");
         },
     };
 }
