@@ -2521,11 +2521,15 @@ util::Result<CDilithiumKey> DescriptorScriptPubKeyMan::DeriveDilithiumKeyAtIndex
     return dilithium_key;
 }
 
-util::Result<CDilithiumKey> DescriptorScriptPubKeyMan::GetDilithiumKeyForIndex(int32_t index)
+util::Result<CDilithiumKey> DescriptorScriptPubKeyMan::GetDilithiumKeyForIndex(int32_t index, std::optional<bool> internal_override)
 {
     AssertLockNotHeld(cs_desc_man);
     CWallet& wallet = static_cast<CWallet&>(m_storage);
     LOCK(wallet.cs_wallet);
+    if (wallet.HasDilithiumRoot() || wallet.IsWalletFlagSet(WALLET_FLAG_DILITHIUM_ROOT)) {
+        const bool internal = internal_override.value_or(wallet.IsInternalDescriptorManager(this));
+        return wallet.DeriveDilithiumKeyFromRoot(internal, index);
+    }
     LOCK(cs_desc_man);
     return DeriveDilithiumKeyAtIndex(index);
 }
@@ -2539,11 +2543,28 @@ void DescriptorScriptPubKeyMan::LoadDilithiumNextIndex(int32_t index)
     m_dilithium_next_index = index;
 }
 
-util::Result<CDilithiumPubKey> DescriptorScriptPubKeyMan::GenerateNewDilithiumKey()
+bool DescriptorScriptPubKeyMan::ResetDilithiumNextIndex(WalletBatch& batch)
+{
+    AssertLockNotHeld(cs_desc_man);
+    LOCK(cs_desc_man);
+    if (m_dilithium_next_index == 0) {
+        return true;
+    }
+    if (!batch.WriteDilithiumDescriptorIndex(GetID(), 0)) {
+        return false;
+    }
+    m_dilithium_next_index = 0;
+    return true;
+}
+
+util::Result<CDilithiumPubKey> DescriptorScriptPubKeyMan::GenerateNewDilithiumKey(std::optional<bool> internal_override)
 {
     AssertLockNotHeld(cs_desc_man);
     CWallet& wallet = static_cast<CWallet&>(m_storage);
     LOCK(wallet.cs_wallet);
+
+    const bool use_root = wallet.HasDilithiumRoot() || wallet.IsWalletFlagSet(WALLET_FLAG_DILITHIUM_ROOT);
+    const bool internal = use_root ? internal_override.value_or(wallet.IsInternalDescriptorManager(this)) : false;
 
     // The wallet lock serializes generation, imports and recovery across all
     // managers. Hold this manager's lock only for derivation/index persistence
@@ -2555,10 +2576,12 @@ util::Result<CDilithiumPubKey> DescriptorScriptPubKeyMan::GenerateNewDilithiumKe
         {
             LOCK(cs_desc_man);
             const int32_t index = m_dilithium_next_index;
-            if (index < 0) {
+            if (index < 0 || index == std::numeric_limits<int32_t>::max()) {
                 return util::Error{_("Error: Dilithium key index space exhausted")};
             }
-            auto key_res = DeriveDilithiumKeyAtIndex(index);
+            auto key_res = use_root
+                ? wallet.DeriveDilithiumKeyFromRoot(internal, index)
+                : DeriveDilithiumKeyAtIndex(index);
             if (!key_res) return util::Error{util::ErrorString(key_res)};
             key = std::move(key_res.value());
 

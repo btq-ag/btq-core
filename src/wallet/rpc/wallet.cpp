@@ -885,6 +885,8 @@ RPCHelpMan verifymessagewithdilithium();
 RPCHelpMan getnewdilithiumaddress();
 RPCHelpMan importdilithiumkey();
 RPCHelpMan recoverdilithiumkeys();
+RPCHelpMan getdilithiumroot();
+RPCHelpMan importdilithiumroot();
 RPCHelpMan getdilithiumpubkey();
 RPCHelpMan createdilithiummultisig();
 RPCHelpMan signtransactionwithdilithium();
@@ -975,6 +977,8 @@ Span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &getnewdilithiumaddress},
         {"wallet", &importdilithiumkey},
         {"wallet", &recoverdilithiumkeys},
+        {"wallet", &getdilithiumroot},
+        {"wallet", &importdilithiumroot},
         {"wallet", &getdilithiumpubkey},
         {"wallet", &createdilithiummultisig},
         {"wallet", &signtransactionwithdilithium},
