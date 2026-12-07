@@ -61,6 +61,7 @@ The interface is defined in the C header `btqconsensus.h` located in `src/script
 - `btqconsensus_SCRIPT_FLAGS_VERIFY_DILITHIUM` - Enable Dilithium signature opcodes
 - `btqconsensus_SCRIPT_FLAGS_VERIFY_P2MR` - Enable P2MR (witness v2 pay-to-merkle-root) script path spends
 - `btqconsensus_SCRIPT_FLAGS_VERIFY_DILITHIUM_P2MR_ONLY` - Allow Dilithium opcodes only in P2MR tapscript
+- `btqconsensus_SCRIPT_FLAGS_VERIFY_DILITHIUM_LIMITS` - Charge 2829 instead of 500 validation weight per P2MR Dilithium5 signature check, omit P2MR leaves from block sigops, and widen legacy/P2SH sigop scaling once `dilithium_limits` is active
 
 ##### Errors
 - `btqconsensus_ERR_OK` - No errors with input parameters *(see the return value of `btqconsensus_verify_script` for the verification status)*

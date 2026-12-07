@@ -62,18 +62,21 @@ static constexpr unsigned int ANNEX_TAG = 0x50;
 // Validation weight per passing signature (Tapscript only, see BIP 342).
 static constexpr int64_t VALIDATION_WEIGHT_PER_SIGOP_PASSED{50};
 
-// Validation weight per passing Dilithium signature (P2MR tapscript only).
-static constexpr int64_t VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED{500};
-// Dilithium is charged 50 sigops against MAX_BLOCK_SIGOPS_COST (80000).
-// 50 is provisional until the input-level ratio is recorded. Measure with
-//   ./src/bench/bench_btq -filter='(P2MRDilithium|P2WPKHECDSA)Input'
-// Compute required = ceil(ratio * 1.5). Keep 50 iff required <= 50; otherwise
-// propose `required` with a testnet reset. Do not lower 50 without a written
-// DoS argument: under-weighting packs more PQ verifies per block.
-//
-// The constant already binds: 80000/50 = 1600 Dilithium inputs per block vs
-// ~1817 by weight at ~4402 WU for a 1-in P2MR input. The bench is one-input
-// VerifyScript (script, P2MR control, sighash, verify), not full block cost.
+// Validation weight per Dilithium5 signature check with a non-empty signature
+// (P2MR tapscript only). It bounds re-checking one signature with OP_2DUP.
+// OP_CHECKMULTISIGDILITHIUM charges once per key tried, last key first, so
+// a 1-of-n spend signed by the first key pays n times while bringing one
+// Dilithium5 signature (4628 bytes with sighash byte) and n 2595-byte key
+// pushes. A depth-0 1-of-20 witness budget is 56592. 20 * 2829 = 56580 fits;
+// 20 * 2830 = 56600 exceeds it.
+static constexpr int64_t VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED{2829};
+// Charged before SCRIPT_VERIFY_DILITHIUM_LIMITS is active.
+static constexpr int64_t VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED_LEGACY{500};
+// Dilithium opcode cost in legacy, P2SH, and witness-v0 sigop accounting,
+// including pre-P2MR-only witness-v0 keyhash and pre-dilithium_limits P2MR
+// leaves. Once SCRIPT_VERIFY_DILITHIUM_LIMITS is active, P2MR leaves are not
+// included in the block sigop total. Do not lower 50 without a written DoS
+// argument: these scripts are still counted before execution.
 static constexpr unsigned int DILITHIUM_SIGOP_COST = 50;
 
 // How much weight budget is added to the witness size (Tapscript only, see BIP 342).
@@ -230,13 +233,17 @@ enum opcodetype
     OP_CHECKSIGDILITHIUMVERIFY = 0xbc,
     OP_CHECKMULTISIGDILITHIUM = 0xbd,
     OP_CHECKMULTISIGDILITHIUMVERIFY = 0xbe,
+    // Reserved. No implementation: execution fails. Do not reuse 0xbf.
     OP_DILITHIUM_PUBKEY = 0xbf,
 
     OP_INVALIDOPCODE = 0xff,
 };
 
-// Maximum value that an opcode can be
-static const unsigned int MAX_OPCODE = OP_DILITHIUM_PUBKEY;
+// Pre-Taproot ceiling for HasValidOps and the asm parser.
+// OP_CHECKSIGADD and the Dilithium opcodes sit above this. EvalScript
+// still accepts them in a P2MR tapscript leaf. The tx decoder does not
+// run witness bytes through HasValidOps. 0xbf stays reserved and unused.
+static const unsigned int MAX_OPCODE = OP_NOP10;
 
 std::string GetOpName(opcodetype opcode);
 
@@ -549,12 +556,12 @@ public:
      * counted more accurately, assuming they are of the form
      *  ... OP_N CHECKMULTISIG ...
      *
-     * count_checksigadd charges OP_CHECKSIGADD as one sigop. Only the P2MR
-     * branch of WitnessSigOps sets it. The default leaves 0xba uncharged:
-     * that byte is inside MAX_OPCODE because the Dilithium opcodes follow
-     * it, and it is not a sigop in legacy, P2SH, or P2WSH scripts.
+     * With saturate, a count above UINT_MAX returns UINT_MAX instead of wrapping.
+     * count_checksigadd is retained only for pre-dilithium_limits P2MR witness
+     * accounting; once SCRIPT_VERIFY_DILITHIUM_LIMITS is active, P2MR leaves
+     * contribute 0 block sigops.
      */
-    unsigned int GetSigOpCount(bool fAccurate, bool count_checksigadd = false) const;
+    unsigned int GetSigOpCount(bool fAccurate, bool saturate = false, bool count_checksigadd = false) const;
 
     /**
      * Accurately count sigOps, including sigOps in

@@ -248,7 +248,6 @@ class P2MRTest(BTQTestFramework):
             ('OP_CHECKSIGDILITHIUMVERIFY',      OP_CHECKSIGDILITHIUMVERIFY,     '0xbc'),
             ('OP_CHECKMULTISIGDILITHIUM',       OP_CHECKMULTISIGDILITHIUM,      '0xbd'),
             ('OP_CHECKMULTISIGDILITHIUMVERIFY',  OP_CHECKMULTISIGDILITHIUMVERIFY,'0xbe'),
-            ('OP_DILITHIUM_PUBKEY',             OP_DILITHIUM_PUBKEY,            '0xbf'),
         ]
         for name, op, hex_val in opcodes:
             print(sub(f'{name} ({hex_val})'))
@@ -277,6 +276,22 @@ class P2MRTest(BTQTestFramework):
             else:
                 print(got('P2MR accepted'))
             print(ok(f'{name}: P2TR=blocked, P2MR=allowed'))
+
+        print(sub('OP_DILITHIUM_PUBKEY (0xbf)'))
+        print(why('0xbf is reserved. It is not OP_SUCCESS and it has no implementation.'))
+        leaf = CScript([OP_TRUE, OP_DILITHIUM_PUBKEY])
+        print(expect('Rejection: opcode missing or not understood'))
+        tap = taproot_construct(xo, [("l", leaf)])
+        f = self.fund(tap.scriptPubKey)
+        r = self.spend_taproot(f, tap, "l", [b'\x01'])
+        assert not r['accepted']
+        assert 'not understood' in r['error'].lower(), r['error'][:80]
+        p2mr = p2mr_construct([("l", leaf)])
+        f2 = self.fund(p2mr.scriptPubKey)
+        r2 = self.spend_p2mr(f2, p2mr, "l", [b'\x01'])
+        assert not r2['accepted']
+        assert 'not understood' in r2['error'].lower(), r2['error'][:80]
+        print(ok('0xbf fails in P2TR and P2MR'))
 
     # ================================================================
     #  5 - Error Message Verification
