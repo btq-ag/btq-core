@@ -1199,5 +1199,71 @@ BOOST_AUTO_TEST_CASE(descriptor_dilithium_root_corruption_and_validation)
     }
 }
 
+// Encrypting a pre-fix descriptor wallet (no WALLET_FLAG_DILITHIUM_ROOT and no
+// dilithiumroot record) must not stamp mandatory WALLET_FLAG_DILITHIUM_ROOT or
+// write dilithiumcroot, preserving rollback compatibility with older releases
+// while still allowing opt-in via SetDilithiumRoot afterwards.
+BOOST_AUTO_TEST_CASE(prefix_descriptor_wallet_encrypt_preserves_rollback_compat)
+{
+    CWallet wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    {
+        LOCK(wallet.cs_wallet);
+        wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        wallet.SetupDescriptorScriptPubKeyMans(/*setup_dilithium_root=*/false);
+        BOOST_CHECK(!wallet.HasDilithiumRoot());
+        BOOST_CHECK(!wallet.IsWalletFlagSet(WALLET_FLAG_DILITHIUM_ROOT));
+    }
+
+    const auto& records = GetMockableDatabase(wallet).m_records;
+    BOOST_CHECK_EQUAL(records.count(RecordKey(DBKeys::DILITHIUM_ROOT)), 0);
+    BOOST_CHECK_EQUAL(records.count(RecordKey(DBKeys::DILITHIUM_CRYPTED_ROOT)), 0);
+
+    BOOST_REQUIRE(wallet.EncryptWallet("compat-pass"));
+    BOOST_CHECK(wallet.IsCrypted());
+    BOOST_CHECK(wallet.IsLocked());
+
+    {
+        LOCK(wallet.cs_wallet);
+        BOOST_CHECK(!wallet.HasDilithiumRoot());
+        BOOST_CHECK(!wallet.IsWalletFlagSet(WALLET_FLAG_DILITHIUM_ROOT));
+    }
+    BOOST_CHECK_EQUAL(records.count(RecordKey(DBKeys::DILITHIUM_ROOT)), 0);
+    BOOST_CHECK_EQUAL(records.count(RecordKey(DBKeys::DILITHIUM_CRYPTED_ROOT)), 0);
+    {
+        DataStream flags_stream{records.at(RecordKey(DBKeys::FLAGS))};
+        uint64_t stored_flags{0};
+        flags_stream >> stored_flags;
+        BOOST_CHECK_EQUAL(stored_flags & WALLET_FLAG_DILITHIUM_ROOT, 0U);
+    }
+
+    // Reloading and unlocking preserves pre-fix state and still allows opting in.
+    CWallet reloaded(m_node.chain.get(), "", CreateMockableWalletDatabase(records));
+    BOOST_REQUIRE_EQUAL(reloaded.LoadWallet(), DBErrors::LOAD_OK);
+    BOOST_REQUIRE(reloaded.Unlock("compat-pass"));
+    DescriptorScriptPubKeyMan* mgr{nullptr};
+    {
+        LOCK(reloaded.cs_wallet);
+        BOOST_CHECK(!reloaded.HasDilithiumRoot());
+        BOOST_CHECK(!reloaded.IsWalletFlagSet(WALLET_FLAG_DILITHIUM_ROOT));
+        mgr = dynamic_cast<DescriptorScriptPubKeyMan*>(reloaded.GetScriptPubKeyMan(OutputType::LEGACY, /*internal=*/false));
+    }
+    BOOST_REQUIRE(mgr);
+    BOOST_CHECK(mgr->GenerateNewDilithiumKey());
+
+    std::array<unsigned char, BTQ_DILITHIUM_SEED_SIZE> opt_in_root{};
+    opt_in_root.fill(0x42);
+    {
+        LOCK(reloaded.cs_wallet);
+        auto res = reloaded.SetDilithiumRoot(opt_in_root, /*replace=*/false);
+        BOOST_REQUIRE(res);
+        BOOST_CHECK(!*res);
+        BOOST_CHECK(reloaded.HasDilithiumRoot());
+        BOOST_CHECK(reloaded.IsWalletFlagSet(WALLET_FLAG_DILITHIUM_ROOT));
+    }
+    const auto& reloaded_records = GetMockableDatabase(reloaded).m_records;
+    BOOST_CHECK_EQUAL(reloaded_records.count(RecordKey(DBKeys::DILITHIUM_ROOT)), 0);
+    BOOST_CHECK_EQUAL(reloaded_records.count(RecordKey(DBKeys::DILITHIUM_CRYPTED_ROOT)), 1);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace wallet
