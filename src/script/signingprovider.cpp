@@ -775,4 +775,3 @@ std::vector<std::tuple<uint8_t, uint8_t, std::vector<unsigned char>>> P2MRBuilde
     }
     return tuples;
 }
-

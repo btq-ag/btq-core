@@ -8,8 +8,8 @@ figure is from the source named in the table. Comments say "Bitcoin" or
 
 This page records the envelope. It does not change a constant.
 
-Witness scale factor and block weight are covered separately. This branch has
-no page for issue #216. The protocol map has the short row:
+Witness scale factor and block weight are in
+[`block-capacity.md`](block-capacity.md). The protocol map has the short row:
 [`protocol-map.md`](protocol-map.md).
 
 ## Current values
@@ -23,8 +23,7 @@ no page for issue #216. The protocol map has the short row:
 | `MAX_BLOCK_SERIALIZED_SIZE` | 8000000, `src/consensus/consensus.h` | Issue #94 lists Bitcoin's 4000000. The comment says 8 MB and does not state the previous value. |
 | `MAX_BLOCK_WEIGHT` | 8000000, `src/consensus/consensus.h` | Issue #94 lists Bitcoin's 4000000. The comment says 8 MW and does not state the previous value. |
 | `WITNESS_SCALE_FACTOR` | 16, `src/consensus/consensus.h` | Issue #94 lists Bitcoin's 4. `src/consensus/validation.h` says the witness discount was restored at 16 and does not state the previous factor. |
-| `MAX_BLOCK_SIGOPS_COST` | 80000, `src/consensus/consensus.h` | Issue #94 lists Bitcoin's 80000, unchanged. |
-| `MAX_BLOCK_SIGOPS_COST_DILITHIUM_LIMITS` | 160000, `src/consensus/consensus.h` | Not in issue #94's table. |
+| `MAX_BLOCK_SIGOPS_COST` | 80000, `src/consensus/consensus.h` | Issue #94 lists Bitcoin's 80000, unchanged. This branch has no second, higher cap. |
 | `MAX_OPCODE` | `OP_NOP10` (0xb9), `src/script/script.h` | Issue #94 lists a move to `OP_DILITHIUM_PUBKEY` (0xbf). See below. |
 | `MAX_STANDARD_P2WSH_STACK_ITEMS` | 100, `src/policy/policy.h` | Issue #94 lists Bitcoin's 100, unchanged. The definition comment does not state Bitcoin's value. |
 | `MAX_STANDARD_P2WSH_STACK_ITEM_SIZE` | `MAX_SCRIPT_ELEMENT_SIZE` (15000), `src/policy/policy.h` | Issue #94 lists Bitcoin's 80. The definition does not state 80. |
@@ -35,17 +34,14 @@ no page for issue #216. The protocol map has the short row:
 | `MAX_P2SH_SIGOPS` | 15, `src/policy/policy.h` | Issue #94 says this is still 15. |
 
 `MAX_SCRIPT_ELEMENT_SIZE`'s comment says 15000 is so post-quantum signatures and
-keys fit. It names Dilithium2 as the active set: signature 2420 bytes, public
-key 1312 bytes, plus headroom for higher Dilithium levels and script overhead.
+keys fit. It names Dilithium5 as the set this branch builds: signature 4627
+bytes, public key 2592 bytes.
 
 `MAX_SCRIPT_SIZE`'s comment says 100000 is for complex post-quantum multisig
-scripts: multiple Dilithium2 signatures and keys, plus overhead.
+scripts: multiple Dilithium5 signatures and keys, plus overhead.
 
-`Consensus::Params::MaxBlockSigOpsCost` returns
-`MAX_BLOCK_SIGOPS_COST_DILITHIUM_LIMITS` once the block height is at or above
-`nDilithiumLimitsHeight`, and `MAX_BLOCK_SIGOPS_COST` below it. That height is
-1 on mainnet, testnet, signet, and regtest (`src/kernel/chainparams.cpp`).
-Regtest can move it with `-testactivationheight`.
+The block sigop cap is `MAX_BLOCK_SIGOPS_COST` (80000). This branch does not
+raise it at a later height.
 
 ## Stack depth
 

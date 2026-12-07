@@ -75,11 +75,11 @@ from a constant that moved sitting next to one that did not.
 | --- | --- | --- | --- |
 | `MAX_SCRIPT_ELEMENT_SIZE` | 520 | 15,000 | `script/script.h` |
 | `MAX_SCRIPT_SIZE` | 10,000 | 100,000 | `script/script.h` |
-| `MAX_OPCODE` | `OP_NOP10` (0xb9) | `OP_CHECKMULTISIGDILITHIUMVERIFY` (0xbe) | `script/script.h` |
+| `MAX_OPCODE` | `OP_NOP10` (0xb9) | `OP_DILITHIUM_PUBKEY` (0xbf) | `script/script.h` |
 | `MAX_OPS_PER_SCRIPT` | 201 | 201 (unchanged) | `script/script.h` |
 | `MAX_STACK_SIZE` | 1,000 | 1,000 (unchanged) | `script/script.h` |
 
-Dilithium opcodes are `0xbb`-`0xbe`. `0xbf` is reserved: it is not OP_SUCCESS and execution fails (`IsOpSuccess` in `src/script/script.cpp` still starts the upper range at `0xc0`). Upstream `script_assets_test` cases are skipped when a GetOp walk of the success or failure executed scripts finds `0xbb`-`0xbf`, or when the comment starts with `tapscript/inputmaxlimit` / `tapscript/pushmaxlimit` (Bitcoin's 520-byte element limit; BTQ allows 15000). This is intentional and there are no unexplained corpus divergences. The JSON is fetched from `bitcoin-core/qa-assets` at the commit in `contrib/qa-assets.pin`, not `main`. `btq-ag/qa-assets` is TBD. Weekly pin bumps are `.github/workflows/qa-assets-bump.yml`.
+Dilithium reclaims BIP342 OP_SUCCESS bytes `0xbb`–`0xbf` (`IsOpSuccess` in `src/script/script.cpp`). Upstream `script_assets_test` cases are skipped when a GetOp walk of the success or failure executed scripts finds those opcodes, or when the comment starts with `tapscript/inputmaxlimit` / `tapscript/pushmaxlimit` (Bitcoin’s 520-byte element limit; BTQ allows 15000). This is intentional and there are no unexplained corpus divergences. The JSON is fetched from `bitcoin-core/qa-assets` at the commit in `contrib/qa-assets.pin`, not `main`. `btq-ag/qa-assets` is TBD. Weekly pin bumps are `.github/workflows/qa-assets-bump.yml`.
 
 ### Mempool policy
 
@@ -231,7 +231,12 @@ Two further notes on the tests:
   on the issue tracker. The `dilithium-legacy` case in
   `wallet/test/spend_tests.cpp` is the notable one; it is labelled as such in
   the source and will fail, by design, once the defect is fixed.
-- Of the CI workflows, only `build-and-address-tests` guards `master`. The
-  `test each commit` job runs solely on pull requests carrying more than one
-  commit, and the macOS and Win64 jobs are disabled outright. A green tick on
-  `master` is a narrower claim than it looks.
+- The checks required on `master` build with GCC and run the unit tests and
+  the base functional suite (`build-and-address-tests`, `functional-tests`).
+  `clang-build` builds the same code with clang, and `debug-lockorder`
+  builds with `--enable-debug`, so lock-order and `AssertLockHeld` failures
+  abort the unit tests and the Dilithium/P2MR wallet functional tests.
+  `test each commit` builds every commit with clang, but only nightly and on
+  pull requests labelled `ci:each-commit`, and it is not required. The
+  extended functional suite runs nightly and on pull requests labelled
+  `ci:extended`. The macOS and Win64 jobs are disabled outright.

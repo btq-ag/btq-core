@@ -113,6 +113,14 @@ uint256 DeriveDilithiumKeyIV(const CKeyID& keyid);
 bool EncryptDilithiumSecret(const CKeyingMaterial& vMasterKey, const CKeyingMaterial &vchPlaintext, const uint256& nIV, std::vector<unsigned char> &vchCiphertext);
 bool DecryptDilithiumSecret(const CKeyingMaterial& vMasterKey, const std::vector<unsigned char>& vchCiphertext, const uint256& nIV, CKeyingMaterial& vchPlaintext);
 bool DecryptDilithiumKey(const CKeyingMaterial& vMasterKey, const std::vector<unsigned char>& vchCryptedSecret, const CKeyID& keyid, CDilithiumKey& key);
+
+// Independent post-quantum wallet root secret helpers (issue #354).
+// Uses domain-separated SHA-256 identifiers and IVs with zero elliptic-curve
+// key material so encrypted wallet backups remain quantum-confidential.
+uint256 ComputeDilithiumRootID(Span<const unsigned char> root);
+uint256 DeriveDilithiumRootIV(const uint256& root_id);
+bool EncryptDilithiumRoot(const CKeyingMaterial& vMasterKey, Span<const unsigned char> root, const uint256& root_id, std::vector<unsigned char>& vchCryptedRoot);
+bool DecryptDilithiumRoot(const CKeyingMaterial& vMasterKey, const std::vector<unsigned char>& vchCryptedRoot, const uint256& root_id, CKeyingMaterial& root_out);
 } // namespace wallet
 
 #endif // BTQ_WALLET_CRYPTER_H

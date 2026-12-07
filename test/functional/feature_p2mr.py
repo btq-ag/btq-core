@@ -8,7 +8,7 @@ BIP-level comprehensive test suite covering:
   1.  P2MR output format and funding
   2.  Script path spending with mining confirmation
   3.  No key path (reject 0 or 1 witness elements)
-  4.  Dilithium enabled in P2MR, blocked in P2TR. Reserved 0xbf fails in both.
+  4.  Dilithium enabled in P2MR, blocked in P2TR (all 5 opcodes)
   5.  Dilithium error message verification
   6.  OP_CHECKMULTISIG still blocked in P2MR tapscript
   7.  Two-leaf and four-leaf script trees
@@ -234,10 +234,9 @@ class P2MRTest(BTQTestFramework):
     # ================================================================
     def test_04_dilithium_p2mr_vs_p2tr(self):
         print(section('TEST 4 \u2014 Dilithium Opcodes: P2MR (allow) vs P2TR (block)'))
-        print(dot('This test verifies each implemented Dilithium opcode is:'))
+        print(dot('This test verifies each of the 5 Dilithium opcodes is:'))
         print(dot('  - BLOCKED in P2TR tapscript (quantum-vulnerable key path makes it pointless)'))
         print(dot('  - ALLOWED in P2MR tapscript (no key path, so Dilithium provides real protection)'))
-        print(dot('0xbf is reserved. A leaf that executes it fails in both.'))
         print(dot(''))
 
         pk = ECKey()

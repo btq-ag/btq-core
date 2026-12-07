@@ -1112,10 +1112,11 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
     // the classical choice and say so: no quantum-safe coin is downgraded.
     // When preselected quantum-safe inputs asked for it, fail instead. Change
     // from those inputs must not land on an ECDSA script (Quarkslab HIGH-22),
-    // and a funded-but-unsigned transaction would carry it there. An explicit
-    // -changetype, change_type or change address still wins.
+    // and a funded-but-unsigned transaction would carry it there. Explicit
+    // requests (-changetype, change_type, change address, quantum_only) win.
     if (change_type == OutputType::P2MR && wallet.IsLocked() &&
-        !coin_control.m_change_type && !wallet.m_default_change_type) {
+        !coin_control.m_change_type && !wallet.m_default_change_type &&
+        !wallet.IsWalletFlagSet(WALLET_FLAG_QUANTUM_ONLY)) {
         std::vector<CRecipient> classical_recipients;
         classical_recipients.reserve(vecSend.size());
         for (const auto& recipient : vecSend) {
@@ -1144,9 +1145,9 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
     }
 
     // Create change script that will be used if we need change.
-    // reserved_script is the keypool reservation, when we made one. The P2MR
-    // swap below replaces scriptChange; that reservation must be returned
-    // rather than marked used.
+    // reserved_script is the classical keypool reservation, when we made one.
+    // The P2MR swap below replaces scriptChange; that reservation must be
+    // returned rather than marked used.
     CScript scriptChange;
     CScript reserved_script;
     bilingual_str error; // possible error str
@@ -1278,13 +1279,13 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
 
     CAmount change_amount = result.GetChange(coin_selection_params.min_viable_change, coin_selection_params.m_change_fee);
 
-    // The change type was fixed before coin selection, so TransactionChangeType
-    // could only see preselected inputs. If selection added a P2MR (or other
-    // Dilithium) input and nothing pinned the change (no -changetype, no custom
-    // change address), swap the classical change script for a fresh P2MR one.
-    // The P2MR script can be larger than the one the fee math assumed, so the
-    // size-delta fee comes out of the change. The overpayment branch below
-    // returns any overshoot.
+    // The change type was fixed before coin selection ran, so the
+    // input-following rule (Quarks F2.4) could only see preselected inputs.
+    // If selection added a P2MR input on its own and nothing pinned the change
+    // (no -changetype, no custom change address), swap the classical change
+    // script for a fresh P2MR one now. The P2MR script can be larger than the
+    // classical one the fee math assumed, so the size-delta fee comes out of
+    // the change; the overpayment branch below returns any overshoot.
     CTxDestination pinned_change_dest;
     const bool change_already_p2mr = ExtractDestination(scriptChange, pinned_change_dest) &&
                                      std::holds_alternative<WitnessV2P2MR>(pinned_change_dest);
@@ -1293,8 +1294,7 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         !coin_control.m_change_type &&
         !wallet.m_default_change_type &&
         (std::get_if<CNoDestination>(&coin_control.destChange) || coin_control.m_change_reused_from_first_attempt) &&
-        !wallet.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) &&
-        !wallet.IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET)) {
+        wallet.CanDeriveDilithiumChange()) {
         const bool selected_p2mr = std::any_of(result.GetInputSet().begin(), result.GetInputSet().end(),
             [](const std::shared_ptr<COutput>& coin) {
                 CTxDestination input_dest;
@@ -1310,13 +1310,13 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
             // change address.
             return util::Error{_("Spending quantum-safe inputs needs a P2MR change address, but the wallet is locked. Unlock the wallet, set a change address, or pass change_type.")};
         } else if (selected_p2mr) {
-            // Judge viability against the P2MR output, not the classical
-            // prototype selection used. P2MR dust is higher and the future
-            // spend costs more. Size and dust do not depend on the key, so
-            // check them before minting one.
+            // Viability must be judged against the P2MR output, not the
+            // classical prototype the selection used: P2MR dust is higher
+            // and the future spend costs more. Size and dust do not depend
+            // on the key, so check them before minting one.
             const CTxOut p2mr_prototype{0, GetScriptForDestination(WitnessV2P2MR{uint256::ONE})};
-            const int size_delta = (int)GetSerializeSize(p2mr_prototype) - (int)coin_selection_params.change_output_size;
-            // One extra satoshi against GetFee rounding. The overpayment
+            const int size_delta = (int)::GetSerializeSize(p2mr_prototype) - (int)coin_selection_params.change_output_size;
+            // One extra satoshi against GetFee rounding; the overpayment
             // adjustment below hands it back to the change output. Under
             // subtract-fee-from-outputs the recipients pay all fees, so
             // nothing is taken from the change.
@@ -1326,7 +1326,7 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
             if (change_amount - fee_delta < p2mr_dust) {
                 // Too small to live on a P2MR script. Dropping it to fees
                 // loses less than leaving a classical crumb of the
-                // quantum-safe balance.
+                // quantum-safe balance behind.
                 change_amount = 0;
             } else {
                 // Hand the classical reservation back before minting P2MR
@@ -1547,8 +1547,9 @@ util::Result<CreatedTransactionResult> CreateTransaction(
         if (ungrouped_change_pos != -1) {
             ExtractDestination(txr_ungrouped.tx->vout[ungrouped_change_pos].scriptPubKey, tmp_cc.destChange);
             // This pin comes from the wallet, not the user. The grouped pass
-            // may select different inputs, so a quantum-safe input must still
-            // be allowed to replace a classical reused change script.
+            // may select different inputs, so if it picks quantum-safe ones
+            // the input-following change swap must still be allowed to replace
+            // a classical reused change script (Quarks F2.4).
             tmp_cc.m_change_reused_from_first_attempt = std::get_if<CNoDestination>(&coin_control.destChange) != nullptr;
         }
 

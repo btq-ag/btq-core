@@ -52,8 +52,8 @@ BOOST_AUTO_TEST_CASE(parse_script)
     BOOST_CHECK_EXCEPTION(ParseScript("11111111111"), std::runtime_error, HasReason("script parse error: decimal numeric value only allowed in the range -0xFFFFFFFF...0xFFFFFFFF"));
     BOOST_CHECK_EXCEPTION(ParseScript("OP_NOT_AN_OPCODE"), std::runtime_error, HasReason("script parse error: unknown opcode"));
 
-    // Names above OP_NOP10 are not pre-Taproot opcodes. Raw 0xba-0xbf still
-    // execute inside a P2MR tapscript leaf.
+    // Names above OP_NOP10 are not pre-Taproot opcodes. Raw 0xba-0xbe still
+    // execute inside a P2MR tapscript leaf; 0xbf is reserved.
     BOOST_CHECK_EXCEPTION(ParseScript("OP_CHECKSIGADD"), std::runtime_error, HasReason("script parse error: unknown opcode"));
     BOOST_CHECK_EXCEPTION(ParseScript("OP_CHECKSIGDILITHIUM"), std::runtime_error, HasReason("script parse error: unknown opcode"));
     BOOST_CHECK_EXCEPTION(ParseScript("OP_DILITHIUM_PUBKEY"), std::runtime_error, HasReason("script parse error: unknown opcode"));

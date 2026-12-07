@@ -43,20 +43,17 @@ public:
     virtual ~WalletStorage() = default;
     virtual std::string GetDisplayName() const = 0;
     virtual WalletDatabase& GetDatabase() const = 0;
-    //! Acquire before manager locks when an operation spans multiple managers.
-    virtual RecursiveMutex& GetWalletMutex() const = 0;
     virtual bool IsWalletFlagSet(uint64_t) const = 0;
     virtual void UnsetBlankWalletFlag(WalletBatch&) = 0;
     virtual bool CanSupportFeature(enum WalletFeature) const = 0;
     virtual void SetMinVersion(enum WalletFeature, WalletBatch* = nullptr) = 0;
-    //! Pass the encryption key to cb.
+    //! Pass the encryption key to cb().
     virtual bool WithEncryptionKey(std::function<bool (const CKeyingMaterial&)> cb) const = 0;
     virtual bool HasEncryptionKeys() const = 0;
     virtual bool IsLocked() const = 0;
     //! Whether any of the wallet's key managers holds this Dilithium key.
     //! Key records do not say which manager derived them, so after a reload
     //! they land in an arbitrary manager and per-manager checks miss them.
-    //! Call without holding any manager mutex.
     virtual bool HaveDilithiumKeyAnywhere(const CKeyID& keyid) const = 0;
 };
 
@@ -300,8 +297,7 @@ private:
     WalletBatch *encrypted_batch GUARDED_BY(cs_KeyStore) = nullptr;
 
     using CryptedKeyMap = std::map<CKeyID, std::pair<CPubKey, std::vector<unsigned char>>>;
-    // Ciphertext only. Disk records are already keyed by CKeyID; a CPubKey cannot identify a Dilithium key.
-    using CryptedDilithiumKeyMap = std::map<CKeyID, std::vector<unsigned char>>;
+    using CryptedDilithiumKeyMap = std::map<CKeyID, std::pair<CPubKey, std::vector<unsigned char>>>;
     using DilithiumKeyMap = std::map<CKeyID, CDilithiumKey>;
 
     CryptedKeyMap mapCryptedKeys GUARDED_BY(cs_KeyStore);
@@ -318,7 +314,9 @@ private:
     bool AddKeyPubKeyInner(const CKey& key, const CPubKey &pubkey);
     bool AddCryptedKeyInner(const CPubKey &vchPubKey, const std::vector<unsigned char> &vchCryptedSecret);
     
-    // Identified by the CKeyID of the Dilithium pubkey.
+    // Dilithium key management. Dilithium keys are identified by the CKeyID
+    // derived from the Dilithium pubkey; there is no CPubKey involved
+    // (Quarks F2.11).
     bool AddDilithiumKeyPubKeyInner(const CDilithiumKey& key);
     bool AddDilithiumKeyPubKeyWithDB(WalletBatch& batch, const CDilithiumKey& secret) EXCLUSIVE_LOCKS_REQUIRED(cs_KeyStore);
 
@@ -617,8 +615,7 @@ private:
     
     // Dilithium key storage
     using DilithiumKeyMap = std::map<CKeyID, CDilithiumKey>;
-    // Ciphertext only. Disk records are already keyed by CKeyID; a CPubKey cannot identify a Dilithium key.
-    using CryptedDilithiumKeyMap = std::map<CKeyID, std::vector<unsigned char>>;
+    using CryptedDilithiumKeyMap = std::map<CKeyID, std::pair<CPubKey, std::vector<unsigned char>>>;
 
     ScriptPubKeyMap m_map_script_pub_keys GUARDED_BY(cs_desc_man);
     PubKeyMap m_map_pubkeys GUARDED_BY(cs_desc_man);
@@ -651,14 +648,10 @@ private:
      *  key stream (Quarks F2.5). Persisted as a dilithiumdescindex record. */
     int32_t m_dilithium_next_index GUARDED_BY(cs_desc_man){0};
 
-    //! Derive (without storing) the Dilithium key at an index of this
-    //! manager's sequence. Needs the descriptor's private key material.
-    util::Result<CDilithiumKey> DeriveDilithiumKeyAtIndex(int32_t index) const EXCLUSIVE_LOCKS_REQUIRED(m_storage.GetWalletMutex(), cs_desc_man);
-
-    //! Scripts derived for the restore scan, so a rescan does not re-derive
-    //! the same index for every output. cache_end is the first index not cached.
-    std::map<CScript, int32_t> m_dilithium_script_index GUARDED_BY(cs_desc_man);
-    int32_t m_dilithium_script_cache_end GUARDED_BY(cs_desc_man){0};
+    //! Legacy pre-root derivation (issue #354): derive a Dilithium key from
+    //! the single-key descriptor's private material + descriptor ID + index.
+    //! Retained only for existing wallets created before WALLET_FLAG_DILITHIUM_ROOT.
+    util::Result<CDilithiumKey> DeriveDilithiumKeyAtIndex(int32_t index) const EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
 
     KeyMap GetKeys() const EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
     std::map<DilithiumPKHash, CDilithiumKey> GetDilithiumKeys() const EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
@@ -698,24 +691,14 @@ public:
      * legacy Base58 Dilithium *destination* may only be handed out where it is
      * still a valid payment destination (see LegacyDilithiumBase58PaymentsAllowed).
      */
-    util::Result<CDilithiumPubKey> GenerateNewDilithiumKey() EXCLUSIVE_LOCKS_REQUIRED(!cs_desc_man);
+    util::Result<CDilithiumPubKey> GenerateNewDilithiumKey(std::optional<bool> internal_override = std::nullopt) EXCLUSIVE_LOCKS_REQUIRED(!cs_desc_man);
 
     //! Derive the Dilithium key at an index without storing it (recovery scans).
-    util::Result<CDilithiumKey> GetDilithiumKeyForIndex(int32_t index) EXCLUSIVE_LOCKS_REQUIRED(!cs_desc_man);
+    util::Result<CDilithiumKey> GetDilithiumKeyForIndex(int32_t index, std::optional<bool> internal_override = std::nullopt) EXCLUSIVE_LOCKS_REQUIRED(!cs_desc_man);
     //! Set the persisted Dilithium derivation index (used by LoadWallet).
     void LoadDilithiumNextIndex(int32_t index) EXCLUSIVE_LOCKS_REQUIRED(!cs_desc_man);
-    int32_t GetDilithiumNextIndex() const EXCLUSIVE_LOCKS_REQUIRED(!cs_desc_man);
-    //! Index of a Dilithium pubkeyhash or single-leaf P2MR script at or above
-    //! m_dilithium_next_index and inside the keypool gap. nullopt leaves the
-    //! counter alone (other script types, past the gap, locked, or no
-    //! descriptor key). Does not store the key or move the counter.
-    std::optional<int32_t> FindDilithiumIndexForScript(const CScript& script) EXCLUSIVE_LOCKS_REQUIRED(!cs_desc_man);
-    //! Pubkeyhash and single-leaf P2MR for indexes in [max(already, next), next+gap).
-    //! Stops at the first index that cannot be derived and returns it. Returns the
-    //! window end when the range was written. Does not store keys or move the counter.
-    int32_t AppendDilithiumLookaheadScripts(int32_t already, std::vector<CScript>& out) const EXCLUSIVE_LOCKS_REQUIRED(!cs_desc_man);
-    //! Persist a higher Dilithium derivation index. A lower value is ignored.
-    void CommitDilithiumNextIndex(int32_t index) EXCLUSIVE_LOCKS_REQUIRED(!cs_desc_man);
+    //! Reset the persisted Dilithium derivation index to 0 when installing a new wallet root.
+    bool ResetDilithiumNextIndex(WalletBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(!cs_desc_man);
 
     // Dilithium key management
     bool AddDilithiumKeyPubKey(const CDilithiumKey& key) EXCLUSIVE_LOCKS_REQUIRED(!cs_desc_man);
@@ -798,6 +781,15 @@ public:
     void UpgradeDescriptorCache();
 };
 
+/** Dilithium private key taken from a legacy wallet during migration.
+ *  crypted_secret is the existing ciphertext when the legacy wallet is encrypted,
+ *  and empty otherwise. The stored key record stays in the database. */
+struct MigrationDilithiumKey
+{
+    CDilithiumKey key;
+    std::vector<unsigned char> crypted_secret;
+};
+
 /** struct containing information needed for migrating legacy wallets to descriptor wallets */
 struct MigrationData
 {
@@ -805,6 +797,7 @@ struct MigrationData
     std::vector<std::pair<std::string, int64_t>> watch_descs;
     std::vector<std::pair<std::string, int64_t>> solvable_descs;
     std::vector<std::unique_ptr<DescriptorScriptPubKeyMan>> desc_spkms;
+    std::vector<MigrationDilithiumKey> dilithium_keys;
     std::shared_ptr<CWallet> watchonly_wallet{nullptr};
     std::shared_ptr<CWallet> solvable_wallet{nullptr};
 };

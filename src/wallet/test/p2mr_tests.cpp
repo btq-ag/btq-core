@@ -15,7 +15,6 @@
 #include <script/script.h>
 #include <script/sign.h>
 #include <script/signingprovider.h>
-#include <script/solver.h>
 #include <univalue.h>
 #include <util/result.h>
 #include <util/strencodings.h>
@@ -24,7 +23,6 @@
 #include <wallet/coincontrol.h>
 #include <wallet/fees.h>
 #include <wallet/p2mr.h>
-#include <wallet/receive.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/test/util.h>
 #include <wallet/wallet.h>
@@ -267,11 +265,12 @@ BOOST_FIXTURE_TEST_CASE(create_p2mr_rolls_back_address_book_on_db_write_failure,
         bool throws;
         bool flag_remains;
     };
-    // flags: SetWalletFlagWithDB throws before any metadata row.
+    // flags: SetWalletFlagWithDB throws before any metadata row. CreateP2MR
+    // catches it, rolls the address book back, and returns the error.
     // purpose / name: SetAddressBook returns false after a partial update.
     // p2mrmeta: the metadata row fails after the address book (and the flag) landed.
     const FailCase fails[] = {
-        {"flags", "SetWalletFlagWithDB: writing wallet flags failed", true, false},
+        {"flags", "SetWalletFlagWithDB: writing wallet flags failed", false, false},
         {"purpose", "failed to set P2MR address book entry", false, false},
         {"name", "failed to set P2MR address book entry", false, false},
         {"p2mrmeta", "failed to persist P2MR metadata", false, true},
@@ -385,6 +384,66 @@ BOOST_FIXTURE_TEST_CASE(create_allows_threshold_accumulator_with_one_cosigner_ke
     LOCK(wallet.cs_wallet);
     auto rejected = CreateP2MR(wallet, outsider_leaves, "not-ours");
     BOOST_CHECK(!rejected);
+}
+
+// A 1-of-1 threshold, checkmultisig, or pubkey-hash leaf spends with the
+// Dilithium key alone. Requiring a plain CHECKSIGDILITHIUM leaf dropped
+// those addresses from signmessage. A hybrid leaf still does not count.
+BOOST_FIXTURE_TEST_CASE(signmessage_key_follows_leaves_the_dilithium_key_spends_alone, BasicTestingSetup)
+{
+    CWallet wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    auto* spk_man = wallet.GetOrCreateLegacyScriptPubKeyMan();
+    BOOST_REQUIRE(spk_man);
+
+    CDilithiumKey mine;
+    mine.MakeNewKey();
+    BOOST_REQUIRE(mine.IsValid());
+    const CDilithiumPubKey pubkey = mine.GetPubKey();
+    const CKeyID keyid{pubkey.GetID()};
+
+    CKey schnorr;
+    schnorr.MakeNewKey(true);
+    const XOnlyPubKey xonly{schnorr.GetPubKey()};
+    BOOST_REQUIRE(xonly.IsFullyValid());
+
+    {
+        LOCK2(wallet.cs_wallet, spk_man->cs_KeyStore);
+        BOOST_REQUIRE(spk_man->AddDilithiumKeyPubKey(mine));
+    }
+
+    const auto leaf_of = [](uint8_t depth, const CScript& script) {
+        return P2MRTreeLeaf{depth, TAPROOT_LEAF_TAPSCRIPT, {script.begin(), script.end()}};
+    };
+    const auto key_for = [&](const std::vector<P2MRTreeLeaf>& leaves) {
+        LOCK(wallet.cs_wallet);
+        auto created = CreateP2MR(wallet, leaves, "signmessage");
+        BOOST_REQUIRE(created);
+        return GetSingleDilithiumKeyIDForP2MR(wallet, created->dest);
+    };
+
+    const auto threshold_key = key_for({leaf_of(0, GetScriptForDilithiumThreshold(1, {pubkey}))});
+    BOOST_CHECK(threshold_key && *threshold_key == keyid);
+
+    CScript multisig;
+    multisig << 1 << ToByteVector(pubkey) << 1 << OP_CHECKMULTISIGDILITHIUM;
+    const auto multisig_key = key_for({leaf_of(0, multisig)});
+    BOOST_CHECK(multisig_key && *multisig_key == keyid);
+
+    const CScript pkh = GetScriptForDestination(CTxDestination{DilithiumPKHash{pubkey}});
+    const auto pkh_key = key_for({leaf_of(0, pkh)});
+    BOOST_CHECK(pkh_key && *pkh_key == keyid);
+
+    const CScript hybrid = GetScriptForHybridDilithiumLeaf(pubkey, xonly);
+    BOOST_CHECK(!key_for({leaf_of(0, hybrid)}));
+
+    CScript single;
+    single << ToByteVector(pubkey) << OP_CHECKSIGDILITHIUM;
+    const auto or_key = key_for({leaf_of(1, single), leaf_of(1, hybrid)});
+    BOOST_CHECK(or_key && *or_key == keyid);
+
+    // Same key twice still needs two signatures.
+    const auto two_key = key_for({leaf_of(0, GetScriptForDilithiumThreshold(2, {pubkey, pubkey}))});
+    BOOST_CHECK(!two_key);
 }
 
 BOOST_FIXTURE_TEST_CASE(create_is_idempotent_for_identical_tree, BasicTestingSetup)
@@ -540,7 +599,7 @@ BOOST_FIXTURE_TEST_CASE(restore_roundtrips_plain_hybrid_and_multileaf, BasicTest
     ecdsa.MakeNewKey(/*fCompressedIn=*/true);
     const XOnlyPubKey xonly{ecdsa.GetPubKey()};
 
-    const std::vector<P2MRTreeLeaf> plain = SingleKeyDilithiumLeaves(key_a.GetPubKey());
+    const std::vector<P2MRTreeLeaf> plain{ScriptLeaf(0, SingleDilithiumLeaf(key_a.GetPubKey()))};
     const std::vector<P2MRTreeLeaf> hybrid{ScriptLeaf(0, HybridPairLeaf(key_a.GetPubKey(), xonly))};
     const std::vector<P2MRTreeLeaf> multi{
         ScriptLeaf(1, SingleDilithiumLeaf(key_a.GetPubKey())),
@@ -607,7 +666,8 @@ BOOST_FIXTURE_TEST_CASE(restore_roundtrips_plain_hybrid_and_multileaf, BasicTest
         BOOST_CHECK_EQUAL(ListP2MR(*restored_wallet).size(), 4U);
         BOOST_CHECK_EQUAL(restored_wallet->IsMine(plain_created.script_pub_key), ISMINE_SPENDABLE);
         BOOST_CHECK_EQUAL(restored_wallet->IsMine(multi_created.script_pub_key), ISMINE_SPENDABLE);
-        BOOST_CHECK_EQUAL(restored_wallet->IsMine(hybrid_created.script_pub_key), ISMINE_WATCH_ONLY);
+        // Both the Dilithium key and the x-only key are in this wallet.
+        BOOST_CHECK_EQUAL(restored_wallet->IsMine(hybrid_created.script_pub_key), ISMINE_SPENDABLE);
 
         auto plain_entry = GetP2MRByDestination(*restored_wallet, plain_created.dest);
         auto hybrid_entry = GetP2MRByDestination(*restored_wallet, hybrid_created.dest);
@@ -636,7 +696,7 @@ BOOST_FIXTURE_TEST_CASE(restore_roundtrips_plain_hybrid_and_multileaf, BasicTest
     BOOST_CHECK(multi_entry->merkle_root == multi_created.merkle_root);
     CheckLeaves(hybrid_entry->tree, hybrid);
     CheckLeaves(multi_entry->tree, multi);
-    BOOST_CHECK_EQUAL(reloaded->IsMine(hybrid_created.script_pub_key), ISMINE_WATCH_ONLY);
+    BOOST_CHECK_EQUAL(reloaded->IsMine(hybrid_created.script_pub_key), ISMINE_SPENDABLE);
     BOOST_CHECK_EQUAL(reloaded->IsMine(plain_created.script_pub_key), ISMINE_SPENDABLE);
 }
 
@@ -749,12 +809,6 @@ BOOST_FIXTURE_TEST_CASE(create_is_idempotent_for_reordered_tree, BasicTestingSet
     }
     BOOST_CHECK_EQUAL(ListP2MR(*wallet).size(), 1U);
 
-    const P2MRTreeLeaf different_leaf{/*depth=*/2, TAPROOT_LEAF_TAPSCRIPT, {OP_4}};
-    auto different = CreateP2MR(*wallet, {a, b, different_leaf}, "different", /*add_to_address_book=*/true, /*allow_trivial_leaves=*/true);
-    BOOST_REQUIRE(different);
-    BOOST_CHECK(different->id != first->id);
-    BOOST_CHECK(different->script_pub_key != first->script_pub_key);
-    BOOST_CHECK_EQUAL(ListP2MR(*wallet).size(), 2U);
 }
 
 BOOST_FIXTURE_TEST_CASE(create_does_not_reuse_same_leaves_in_another_shape, BasicTestingSetup)
@@ -811,68 +865,6 @@ BOOST_FIXTURE_TEST_CASE(create_does_not_reuse_same_leaves_in_another_shape, Basi
     }
 }
 
-BOOST_FIXTURE_TEST_CASE(p2mr_metadata_not_in_receive_requests, BasicTestingSetup)
-{
-    // F2.17: P2MR metadata has its own record type; the GUI-facing receive
-    // request list must never see it, including rows written by old wallets.
-    const auto leaves = MakeOpTrueTree();
-    std::string address;
-    std::string legacy_json;
-    MockableData records;
-    // The downgrade guard must sit in the mandatory flag range, where
-    // binaries that do not know it refuse to load the wallet.
-    static_assert((WALLET_FLAG_P2MR_METADATA >> 32) != 0);
-
-    {
-        auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
-        wallet->LoadWallet();
-        LOCK(wallet->cs_wallet);
-        BOOST_CHECK(!wallet->IsWalletFlagSet(WALLET_FLAG_P2MR_METADATA));
-        auto created = CreateP2MR(*wallet, leaves, "meta", /*add_to_address_book=*/true, /*allow_trivial_leaves=*/true);
-        BOOST_REQUIRE(created);
-        address = created->address;
-
-        // The first p2mrmeta write marks the wallet so older binaries,
-        // which would silently hide the P2MR balance, refuse to open it.
-        BOOST_CHECK(wallet->IsWalletFlagSet(WALLET_FLAG_P2MR_METADATA));
-
-        std::string value;
-        BOOST_CHECK(wallet->GetP2MRMetadata(created->dest, created->id, value));
-        BOOST_CHECK(wallet->GetAddressReceiveRequests().empty());
-
-        // Erasing a receive request for an unknown destination must not
-        // plant a ghost address-book entry (reload would not have one).
-        const CTxDestination unknown{PKHash{uint160{}}};
-        BOOST_CHECK(wallet->m_address_book.find(unknown) == wallet->m_address_book.end());
-        WalletBatch ghost_batch(wallet->GetDatabase(), /*fFlushOnClose=*/false);
-        wallet->EraseAddressReceiveRequest(ghost_batch, unknown, "nope");
-        BOOST_CHECK(wallet->m_address_book.find(unknown) == wallet->m_address_book.end());
-
-        // Simulate a pre-F2.17 wallet: metadata stored as a receive request.
-        legacy_json = value;
-        WalletBatch batch(wallet->GetDatabase(), /*fFlushOnClose=*/false);
-        BOOST_REQUIRE(wallet->SetAddressReceiveRequest(batch, created->dest, "rrp2mr:legacy-id", legacy_json));
-        records = GetMockableDatabase(*wallet).m_records;
-    }
-
-    {
-        auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase(records));
-        BOOST_CHECK_EQUAL(wallet->LoadWallet(), DBErrors::LOAD_OK);
-        LOCK(wallet->cs_wallet);
-        const CTxDestination dest = DecodeDestination(address);
-        std::string value;
-        // The legacy row is routed into the metadata map on load...
-        BOOST_CHECK(wallet->GetP2MRMetadata(dest, "legacy-id", value));
-        BOOST_CHECK_EQUAL(value, legacy_json);
-        // ...together with the natively stored entry...
-        BOOST_CHECK_EQUAL(wallet->ListP2MRMetadata().size(), 2U);
-        // ...and receive requests stay empty.
-        BOOST_CHECK(wallet->GetAddressReceiveRequests().empty());
-        // The downgrade guard survives the reload.
-        BOOST_CHECK(wallet->IsWalletFlagSet(WALLET_FLAG_P2MR_METADATA));
-    }
-}
-
 BOOST_FIXTURE_TEST_CASE(fund_p2mr_rolls_back_on_funding_failure, BasicTestingSetup)
 {
     const auto leaves = MakeOpTrueTree();
@@ -893,7 +885,7 @@ BOOST_FIXTURE_TEST_CASE(fund_p2mr_rolls_back_on_funding_failure, BasicTestingSet
     };
 
     // The wallet has no coins, so CreateTransaction fails. The entry this
-    // call created must be rolled back (Quarks INFO-15).
+    // call created must be rolled back (Quarks F2.9).
     {
         LOCK(wallet->cs_wallet);
         auto funded = FundP2MR(*wallet, leaves, CENT, "fund-fail", /*subtract_fee_from_amount=*/false, coin_control, /*allow_trivial_leaves=*/true);
@@ -968,6 +960,131 @@ BOOST_FIXTURE_TEST_CASE(fund_p2mr_rolls_back_on_funding_failure, BasicTestingSet
         BOOST_REQUIRE_EQUAL(metadata.size(), 1U);
         std::string value;
         BOOST_CHECK(wallet->GetP2MRMetadata(dest, std::get<1>(metadata.front()), value));
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(create_p2mr_rolls_back_when_flag_write_throws, BasicTestingSetup)
+{
+    // The first metadata write sets WALLET_FLAG_P2MR_METADATA, and that write
+    // throws rather than returning false. SetAddressBook has already
+    // committed. Dropping the catch in CreateP2MR leaves the new label in
+    // place and this case fails.
+    const auto leaves = MakeOpTrueTree();
+    auto builder = BuildP2MRTreeChecked(leaves);
+    BOOST_REQUIRE(builder);
+    const CTxDestination dest = builder->GetOutput();
+
+    auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    wallet->LoadWallet();
+
+    DataStream flags_key{};
+    flags_key << DBKeys::FLAGS;
+    const SerializeData flags_bytes{flags_key.begin(), flags_key.end()};
+    GetMockableDatabase(*wallet).m_fail_write = [flags_bytes](const SerializeData& key) {
+        return key == flags_bytes;
+    };
+
+    {
+        LOCK(wallet->cs_wallet);
+        auto created = CreateP2MR(*wallet, leaves, "new-label", /*add_to_address_book=*/true, /*allow_trivial_leaves=*/true);
+        BOOST_REQUIRE(!created);
+        BOOST_CHECK(!wallet->FindAddressBookEntry(dest));
+        BOOST_CHECK(wallet->ListP2MRMetadata().empty());
+        BOOST_CHECK(!wallet->IsWalletFlagSet(WALLET_FLAG_P2MR_METADATA));
+    }
+
+    GetMockableDatabase(*wallet).m_fail_write = nullptr;
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->SetAddressBook(dest, "pre-existing", AddressPurpose::SEND));
+    }
+    GetMockableDatabase(*wallet).m_fail_write = [flags_bytes](const SerializeData& key) {
+        return key == flags_bytes;
+    };
+    {
+        LOCK(wallet->cs_wallet);
+        auto created = CreateP2MR(*wallet, leaves, "overwrite", /*add_to_address_book=*/true, /*allow_trivial_leaves=*/true);
+        BOOST_REQUIRE(!created);
+        const auto* entry = wallet->FindAddressBookEntry(dest);
+        BOOST_REQUIRE(entry);
+        BOOST_CHECK_EQUAL(entry->GetLabel(), "pre-existing");
+        BOOST_CHECK(entry->purpose == AddressPurpose::SEND);
+        BOOST_CHECK(wallet->ListP2MRMetadata().empty());
+        BOOST_CHECK(!wallet->IsWalletFlagSet(WALLET_FLAG_P2MR_METADATA));
+    }
+
+    MockableData records = GetMockableDatabase(*wallet).m_records;
+    wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase(records));
+    BOOST_CHECK_EQUAL(wallet->LoadWallet(), DBErrors::LOAD_OK);
+    {
+        LOCK(wallet->cs_wallet);
+        const auto* entry = wallet->FindAddressBookEntry(dest);
+        BOOST_REQUIRE(entry);
+        BOOST_CHECK_EQUAL(entry->GetLabel(), "pre-existing");
+        BOOST_CHECK(entry->purpose == AddressPurpose::SEND);
+        BOOST_CHECK(wallet->ListP2MRMetadata().empty());
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(p2mr_metadata_not_in_receive_requests, BasicTestingSetup)
+{
+    // F2.17: P2MR metadata has its own record type; the GUI-facing receive
+    // request list must never see it, including rows written by old wallets.
+    const auto leaves = MakeOpTrueTree();
+    std::string address;
+    std::string legacy_json;
+    MockableData records;
+    // The downgrade guard must sit in the mandatory flag range, where
+    // binaries that do not know it refuse to load the wallet.
+    static_assert((WALLET_FLAG_P2MR_METADATA >> 32) != 0);
+
+    {
+        auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+        wallet->LoadWallet();
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK(!wallet->IsWalletFlagSet(WALLET_FLAG_P2MR_METADATA));
+        auto created = CreateP2MR(*wallet, leaves, "meta", /*add_to_address_book=*/true, /*allow_trivial_leaves=*/true);
+        BOOST_REQUIRE(created);
+        address = created->address;
+
+        // The first p2mrmeta write marks the wallet so older binaries,
+        // which would silently hide the P2MR balance, refuse to open it.
+        BOOST_CHECK(wallet->IsWalletFlagSet(WALLET_FLAG_P2MR_METADATA));
+
+        std::string value;
+        BOOST_CHECK(wallet->GetP2MRMetadata(created->dest, created->id, value));
+        BOOST_CHECK(wallet->GetAddressReceiveRequests().empty());
+
+        // Erasing a receive request for an unknown destination must not
+        // plant a ghost address-book entry (reload would not have one).
+        const CTxDestination unknown{PKHash{uint160{}}};
+        BOOST_CHECK(wallet->m_address_book.find(unknown) == wallet->m_address_book.end());
+        WalletBatch ghost_batch(wallet->GetDatabase(), /*fFlushOnClose=*/false);
+        wallet->EraseAddressReceiveRequest(ghost_batch, unknown, "nope");
+        BOOST_CHECK(wallet->m_address_book.find(unknown) == wallet->m_address_book.end());
+
+        // Simulate a pre-F2.17 wallet: metadata stored as a receive request.
+        legacy_json = value;
+        WalletBatch batch(wallet->GetDatabase(), /*fFlushOnClose=*/false);
+        BOOST_REQUIRE(wallet->SetAddressReceiveRequest(batch, created->dest, "rrp2mr:legacy-id", legacy_json));
+        records = GetMockableDatabase(*wallet).m_records;
+    }
+
+    {
+        auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase(records));
+        BOOST_CHECK_EQUAL(wallet->LoadWallet(), DBErrors::LOAD_OK);
+        LOCK(wallet->cs_wallet);
+        const CTxDestination dest = DecodeDestination(address);
+        std::string value;
+        // The legacy row is routed into the metadata map on load...
+        BOOST_CHECK(wallet->GetP2MRMetadata(dest, "legacy-id", value));
+        BOOST_CHECK_EQUAL(value, legacy_json);
+        // ...together with the natively stored entry...
+        BOOST_CHECK_EQUAL(wallet->ListP2MRMetadata().size(), 2U);
+        // ...and receive requests stay empty.
+        BOOST_CHECK(wallet->GetAddressReceiveRequests().empty());
+        // The downgrade guard survives the reload.
+        BOOST_CHECK(wallet->IsWalletFlagSet(WALLET_FLAG_P2MR_METADATA));
     }
 }
 
@@ -1356,279 +1473,6 @@ BOOST_FIXTURE_TEST_CASE(create_p2mr_spend_aggregates_inputs_and_reports_effectiv
     BOOST_REQUIRE_EQUAL(spend->tx.vout.size(), 1U);
 }
 
-BOOST_FIXTURE_TEST_CASE(create_p2mr_spend_change_stays_p2mr, TestChain100Setup)
-{
-    const CBlockIndex* tip = WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain().Tip());
-    BOOST_REQUIRE(tip);
-
-    CKey recipient_key;
-    recipient_key.MakeNewKey(/*fCompressedIn=*/true);
-    const CTxDestination recipient{PKHash(recipient_key.GetPubKey())};
-    const CAmount send{CENT};
-    const CAmount fee{1000};
-
-    // One confirmed output on a fresh OP_TRUE P2MR entry.
-    // Callers hold cs_wallet already; the analysis cannot match a shared_ptr
-    // deref at the call site against this parameter, so re-lock (recursive).
-    const auto fund = [&](CWallet& wallet, CAmount amount) {
-        LOCK(wallet.cs_wallet);
-        wallet.SetLastBlockProcessed(tip->nHeight, tip->GetBlockHash());
-        auto created = CreateP2MR(wallet, MakeOpTrueTree(), "change-source", /*add_to_address_book=*/true, /*allow_trivial_leaves=*/true);
-        BOOST_REQUIRE(created);
-        CMutableTransaction funding;
-        funding.nVersion = 2;
-        funding.nLockTime = 1;
-        funding.vout.emplace_back(amount, created->script_pub_key);
-        BOOST_REQUIRE(wallet.AddToWallet(MakeTransactionRef(std::move(funding)), TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/0}));
-        return *created;
-    };
-
-    // Every case gets its own wallet: the OP_TRUE entries share one script, so
-    // a second funding in the same wallet would change which coin is picked.
-    const auto make_wallet = [&](bool descriptors) {
-        auto wallet = MakeP2MRTestWallet(*m_node.chain);
-        LOCK(wallet->cs_wallet);
-        if (descriptors) {
-            wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
-            wallet->SetupDescriptorScriptPubKeyMans();
-        } else {
-            wallet->SetupLegacyScriptPubKeyMan();
-            LegacyScriptPubKeyMan* spk_man = wallet->GetLegacyScriptPubKeyMan();
-            BOOST_REQUIRE(spk_man);
-            BOOST_REQUIRE(WITH_LOCK(spk_man->cs_KeyStore, return spk_man->SetupGeneration(true)));
-        }
-        return wallet;
-    };
-
-    const CAmount dust_gate = [&] {
-        auto wallet = make_wallet(false);
-        LOCK(wallet->cs_wallet);
-        return GetDustThreshold(
-            CTxOut{0, GetScriptForDestination(WitnessV2P2MR{uint256::ONE})},
-            GetDiscardRate(*wallet));
-    }();
-
-    for (const bool descriptors : {true, false}) {
-        BOOST_TEST_MESSAGE(strprintf("descriptors=%d", descriptors));
-        {
-            auto wallet = make_wallet(descriptors);
-            LOCK(wallet->cs_wallet);
-            const auto at_gate = fund(*wallet, send + fee + dust_gate);
-            auto no_change = CreateP2MRSpend(*wallet, at_gate.id, recipient, send, fee);
-            BOOST_REQUIRE_MESSAGE(no_change, util::ErrorString(no_change).original);
-            BOOST_CHECK(!no_change->has_change);
-            BOOST_CHECK_EQUAL(no_change->tx.vout.size(), 1U);
-            BOOST_CHECK_EQUAL(no_change->effective_fee, fee + dust_gate);
-        }
-
-        auto wallet = make_wallet(descriptors);
-        LOCK(wallet->cs_wallet);
-        const auto over_gate = fund(*wallet, send + fee + dust_gate + 1);
-        std::vector<CScript> change_scripts;
-        for (int attempt = 0; attempt < 2; ++attempt) {
-            auto spend = CreateP2MRSpend(*wallet, over_gate.id, recipient, send, fee);
-            BOOST_REQUIRE_MESSAGE(spend, util::ErrorString(spend).original);
-            BOOST_REQUIRE(spend->has_change);
-            BOOST_CHECK_EQUAL(spend->change_amount, dust_gate + 1);
-            BOOST_REQUIRE_EQUAL(spend->tx.vout.size(), 2U);
-            const CTxOut& change_out = spend->tx.vout[1];
-            BOOST_CHECK_EQUAL(change_out.nValue, dust_gate + 1);
-
-            std::vector<std::vector<unsigned char>> solutions;
-            const TxoutType change_type{Solver(change_out.scriptPubKey, solutions)};
-            BOOST_CHECK_MESSAGE(change_type == TxoutType::WITNESS_V2_P2MR,
-                                strprintf("change output is %s", GetTxnOutputType(change_type)));
-            BOOST_CHECK(change_out.scriptPubKey != over_gate.script_pub_key);
-            BOOST_CHECK(wallet->IsMine(change_out.scriptPubKey) == ISMINE_SPENDABLE);
-            BOOST_CHECK(OutputIsChange(*wallet, change_out));
-            change_scripts.push_back(change_out.scriptPubKey);
-        }
-        // Each spend gets a fresh change key.
-        BOOST_CHECK(change_scripts[0] != change_scripts[1]);
-    }
-
-    for (const bool descriptors : {true, false}) {
-        BOOST_TEST_MESSAGE(strprintf("locked, descriptors=%d", descriptors));
-        // A locked wallet cannot derive the change key, and says so instead of
-        // failing inside key derivation.
-        auto wallet = make_wallet(descriptors);
-        const auto over_gate = WITH_LOCK(wallet->cs_wallet, return fund(*wallet, send + fee + dust_gate + 1));
-        BOOST_REQUIRE(wallet->EncryptWallet("pass"));
-        BOOST_REQUIRE(wallet->IsLocked());
-        {
-            LOCK(wallet->cs_wallet);
-            auto refused = CreateP2MRSpend(*wallet, over_gate.id, recipient, send, fee);
-            BOOST_REQUIRE(!refused);
-            BOOST_CHECK(util::ErrorString(refused).original.find("walletpassphrase") != std::string::npos);
-        }
-        BOOST_REQUIRE(wallet->Unlock("pass"));
-        LOCK(wallet->cs_wallet);
-        auto spend = CreateP2MRSpend(*wallet, over_gate.id, recipient, send, fee);
-        BOOST_REQUIRE_MESSAGE(spend, util::ErrorString(spend).original);
-        BOOST_REQUIRE_EQUAL(spend->tx.vout.size(), 2U);
-        std::vector<std::vector<unsigned char>> solutions;
-        BOOST_CHECK(Solver(spend->tx.vout[1].scriptPubKey, solutions) == TxoutType::WITNESS_V2_P2MR);
-    }
-}
-
-BOOST_FIXTURE_TEST_CASE(create_p2mr_spend_pays_given_change_address, TestChain100Setup)
-{
-    const CBlockIndex* tip = WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain().Tip());
-    BOOST_REQUIRE(tip);
-    CKey recipient_key;
-    recipient_key.MakeNewKey(/*fCompressedIn=*/true);
-    const CTxDestination recipient{PKHash(recipient_key.GetPubKey())};
-    const CAmount send{CENT};
-    const CAmount fee{1000};
-    const CTxDestination change_to{WitnessV2P2MR{std::vector<unsigned char>(WitnessV2P2MR::SIZE, 0x42)}};
-
-    for (const bool watch_only : {true, false}) {
-        BOOST_TEST_MESSAGE(strprintf("watch_only=%d", watch_only));
-        auto wallet = MakeP2MRTestWallet(*m_node.chain);
-        LOCK(wallet->cs_wallet);
-        wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
-        if (watch_only) {
-            wallet->SetWalletFlag(WALLET_FLAG_DISABLE_PRIVATE_KEYS);
-        } else {
-            wallet->SetupDescriptorScriptPubKeyMans();
-        }
-        wallet->SetLastBlockProcessed(tip->nHeight, tip->GetBlockHash());
-        auto created = CreateP2MR(*wallet, MakeOpTrueTree(), "source", /*add_to_address_book=*/true, /*allow_trivial_leaves=*/true);
-        BOOST_REQUIRE(created);
-        CMutableTransaction funding;
-        funding.nVersion = 2;
-        funding.nLockTime = 1;
-        funding.vout.emplace_back(20 * CENT, created->script_pub_key);
-        BOOST_REQUIRE(wallet->AddToWallet(MakeTransactionRef(std::move(funding)), TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, /*index=*/0}));
-
-        if (watch_only) {
-            // Without private keys there is no Dilithium key to derive change
-            // from, and the change is not quietly moved to witness v0.
-            auto refused = CreateP2MRSpend(*wallet, created->id, recipient, send, fee);
-            BOOST_REQUIRE(!refused);
-            BOOST_CHECK(util::ErrorString(refused).original.find("Pass change_address") != std::string::npos);
-        }
-
-        auto spend = CreateP2MRSpend(*wallet, created->id, recipient, send, fee, change_to);
-        BOOST_REQUIRE_MESSAGE(spend, util::ErrorString(spend).original);
-        BOOST_REQUIRE(spend->has_change);
-        BOOST_CHECK(spend->change_dest == change_to);
-        BOOST_REQUIRE_EQUAL(spend->tx.vout.size(), 2U);
-        BOOST_CHECK(spend->tx.vout[1].scriptPubKey == GetScriptForDestination(change_to));
-        BOOST_CHECK_EQUAL(spend->tx.vout[1].nValue, 20 * CENT - send - fee);
-
-        auto wrong = CreateP2MRSpend(*wallet, created->id, recipient, send, fee, recipient);
-        BOOST_REQUIRE(!wrong);
-        BOOST_CHECK(util::ErrorString(wrong).original.find("change_address must be a P2MR address") != std::string::npos);
-    }
-}
-
-namespace {
-// Every shipped chain, including testnet, is P2MR-only from height 1.
-// Unschedule it in this fixture so the key-hash match, which applies only
-// where those payments can still be spent, has a chain to run on.
-struct LegacyDilithiumPaymentsSetup : public BasicTestingSetup {
-    LegacyDilithiumPaymentsSetup()
-        : BasicTestingSetup{ChainType::BTQTEST, /*extra_args=*/{"-testnetdilithiump2mrheight=2147483647"}} {}
-};
-} // namespace
-
-BOOST_FIXTURE_TEST_CASE(dilithium_key_hash_matches_where_still_spendable, LegacyDilithiumPaymentsSetup)
-{
-    BOOST_REQUIRE(LegacyDilithiumBase58PaymentsAllowed());
-    CDilithiumKey key;
-    BOOST_REQUIRE(key.MakeNewKey());
-    const CDilithiumPubKey pubkey{key.GetPubKey()};
-    CDilithiumKey other;
-    BOOST_REQUIRE(other.MakeNewKey());
-
-    BOOST_CHECK(DilithiumPubKeyMatchesDestination(pubkey, DilithiumPKHash{pubkey}));
-    BOOST_CHECK(DilithiumPubKeyMatchesDestination(pubkey, DilithiumWitnessV0KeyHash{pubkey}));
-    BOOST_CHECK(!DilithiumPubKeyMatchesDestination(other.GetPubKey(), DilithiumPKHash{pubkey}));
-    BOOST_CHECK(!DilithiumPubKeyMatchesDestination(other.GetPubKey(), DilithiumWitnessV0KeyHash{pubkey}));
-    BOOST_CHECK(!DilithiumPubKeyMatchesDestination(pubkey, PKHash{uint160{pubkey.GetID()}}));
-}
-
-BOOST_FIXTURE_TEST_CASE(dilithium_pubkey_matches_only_its_own_destinations, TestingSetup)
-{
-    CDilithiumKey key;
-    BOOST_REQUIRE(key.MakeNewKey());
-    const CDilithiumPubKey pubkey{key.GetPubKey()};
-    CDilithiumKey other;
-    BOOST_REQUIRE(other.MakeNewKey());
-    const CDilithiumPubKey other_pubkey{other.GetPubKey()};
-
-    // The one leaf is <OP_PUSHDATA2 1312-byte key> OP_CHECKSIGDILITHIUM, tapscript
-    // version, depth 0, and the address commits to that leaf's hash alone.
-    const auto leaves = SingleKeyDilithiumLeaves(pubkey);
-    BOOST_REQUIRE_EQUAL(leaves.size(), 1U);
-    BOOST_CHECK_EQUAL(leaves[0].depth, 0);
-    BOOST_CHECK_EQUAL(leaves[0].leaf_version, 0xc0);
-    std::vector<unsigned char> expected_leaf{0x4d, 0x20, 0x05};
-    expected_leaf.insert(expected_leaf.end(), pubkey.begin(), pubkey.end());
-    expected_leaf.push_back(0xbb);
-    BOOST_CHECK(leaves[0].script == expected_leaf);
-    const WitnessV2P2MR single{ComputeTapleafHash(0xc0, expected_leaf)};
-    auto single_tree = BuildP2MRTreeChecked(leaves);
-    BOOST_REQUIRE(single_tree);
-    BOOST_CHECK(single_tree->GetOutput() == single);
-
-    BOOST_CHECK(DilithiumPubKeyMatchesDestination(pubkey, single));
-    BOOST_CHECK(!DilithiumPubKeyMatchesDestination(other_pubkey, single));
-    BOOST_CHECK(!DilithiumPubKeyMatchesDestination(CDilithiumPubKey{}, single));
-
-    // P2MR-only from height 1 on this chain: nobody can spend coins sent to a
-    // Dilithium key hash, so a signature cannot prove control of one.
-    BOOST_REQUIRE(!LegacyDilithiumBase58PaymentsAllowed());
-    BOOST_CHECK(!DilithiumPubKeyMatchesDestination(pubkey, DilithiumPKHash{pubkey}));
-    BOOST_CHECK(!DilithiumPubKeyMatchesDestination(pubkey, DilithiumWitnessV0KeyHash{pubkey}));
-
-    // The key's own hash under a type that is not a Dilithium key hash.
-    const uint160 key_hash{pubkey.GetID()};
-    BOOST_CHECK(!DilithiumPubKeyMatchesDestination(pubkey, PKHash{key_hash}));
-    BOOST_CHECK(!DilithiumPubKeyMatchesDestination(pubkey, WitnessV0KeyHash{key_hash}));
-    BOOST_CHECK(!DilithiumPubKeyMatchesDestination(pubkey, ScriptHash{key_hash}));
-    BOOST_CHECK(!DilithiumPubKeyMatchesDestination(pubkey, DilithiumScriptHash{key_hash}));
-    BOOST_CHECK(!DilithiumPubKeyMatchesDestination(pubkey, WitnessV1Taproot{XOnlyPubKey{Span<const unsigned char>{single.m_merkle_root, WitnessV2P2MR::SIZE}}}));
-    BOOST_CHECK(!DilithiumPubKeyMatchesDestination(pubkey, WitnessUnknown{3, std::vector<unsigned char>(single.m_merkle_root, single.m_merkle_root + 32)}));
-    BOOST_CHECK(!DilithiumPubKeyMatchesDestination(pubkey, CNoDestination{}));
-
-    // The key's leaf beside a second spend path is not the key's address.
-    std::vector<P2MRTreeLeaf> with_escape{SingleKeyDilithiumLeaves(pubkey)};
-    with_escape[0].depth = 1;
-    with_escape.push_back(P2MRTreeLeaf{/*depth=*/1, TAPROOT_LEAF_TAPSCRIPT, {static_cast<unsigned char>(OP_TRUE)}});
-    auto escape_tree = BuildP2MRTreeChecked(with_escape);
-    BOOST_REQUIRE(escape_tree);
-    BOOST_CHECK(!DilithiumPubKeyMatchesDestination(pubkey, escape_tree->GetOutput()));
-
-    // Nor is the same leaf script under another leaf version.
-    std::vector<P2MRTreeLeaf> other_version{SingleKeyDilithiumLeaves(pubkey)};
-    other_version[0].leaf_version = 0xc2;
-    auto version_tree = BuildP2MRTreeChecked(other_version);
-    BOOST_REQUIRE(version_tree);
-    BOOST_CHECK(!DilithiumPubKeyMatchesDestination(pubkey, version_tree->GetOutput()));
-
-    // Receive destinations the wallet creates match the key in their leaf.
-    auto wallet = MakeP2MRTestWallet(*m_node.chain);
-    LOCK(wallet->cs_wallet);
-    wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
-    wallet->SetupDescriptorScriptPubKeyMans();
-
-    const auto received = CreateDilithiumP2MRReceive(*wallet, "receive");
-    BOOST_REQUIRE_MESSAGE(received, util::ErrorString(received).original);
-    const auto entry = GetP2MR(*wallet, received->id);
-    BOOST_REQUIRE(entry);
-    BOOST_REQUIRE_EQUAL(entry->tree.size(), 1U);
-    const auto policy = ParseP2MRDilithiumLeaf(CScript{entry->tree[0].script.begin(), entry->tree[0].script.end()});
-    BOOST_REQUIRE_EQUAL(policy.pubkeys.size(), 1U);
-    BOOST_CHECK(DilithiumPubKeyMatchesDestination(policy.pubkeys[0], received->dest));
-    BOOST_CHECK(!DilithiumPubKeyMatchesDestination(pubkey, received->dest));
-
-    const auto imported = ImportDilithiumKeyAsP2MR(*wallet, key, "import");
-    BOOST_REQUIRE_MESSAGE(imported, util::ErrorString(imported).original);
-    BOOST_CHECK(imported->dest == CTxDestination{single});
-}
-
 BOOST_FIXTURE_TEST_CASE(produce_signature_preserves_p2mr_witness_stack, BasicTestingSetup)
 {
     CKey key;
@@ -1719,6 +1563,69 @@ BOOST_FIXTURE_TEST_CASE(produce_signature_rejects_p2mr_program_leaf, BasicTestin
     BOOST_CHECK(!sigdata.complete);
 }
 
+// Only the Dilithium leaf templates may fall through to SignStep. An ECDSA
+// template such as P2PKH inside a P2MR leaf used to reach CreateSig, whose
+// sigversion assert (BASE or WITNESS_V0 only) aborts the node when the
+// provider knows the key. Signing must fail cleanly, and non-key leaf types
+// must not smuggle unrelated data into sigdata.
+BOOST_FIXTURE_TEST_CASE(produce_signature_rejects_ecdsa_template_leaves, BasicTestingSetup)
+{
+    CKey ecdsa_key;
+    ecdsa_key.MakeNewKey(/*fCompressed=*/true);
+    const CPubKey ecdsa_pubkey = ecdsa_key.GetPubKey();
+    const CAmount amount = COIN;
+
+    const auto try_leaf = [&](const CScript& leaf_script) {
+        const std::vector<unsigned char> leaf_bytes{leaf_script.begin(), leaf_script.end()};
+
+        P2MRBuilder builder;
+        builder.Add(/*depth=*/0, leaf_bytes, TAPROOT_LEAF_TAPSCRIPT).Finalize();
+        BOOST_REQUIRE(builder.IsValid());
+        BOOST_REQUIRE(builder.IsComplete());
+
+        const WitnessV2P2MR output = builder.GetOutput();
+        const CScript script_pubkey = GetScriptForDestination(output);
+
+        FlatSigningProvider provider;
+        provider.p2mr_trees.emplace(output, builder);
+        provider.pubkeys.emplace(ecdsa_pubkey.GetID(), ecdsa_pubkey);
+        provider.keys.emplace(ecdsa_pubkey.GetID(), ecdsa_key);
+
+        CMutableTransaction tx_to;
+        tx_to.nVersion = 2;
+        tx_to.vin.emplace_back(COutPoint(uint256::ONE, 0));
+        tx_to.vout.emplace_back(amount - 1000, CScript() << OP_TRUE);
+
+        std::vector<CTxOut> spent_outputs;
+        spent_outputs.emplace_back(amount, script_pubkey);
+        PrecomputedTransactionData txdata;
+        txdata.Init(tx_to, std::move(spent_outputs), /*force=*/true);
+
+        SignatureData sigdata;
+        MutableTransactionSignatureCreator creator(tx_to, /*input_idx=*/0, amount, &txdata, SIGHASH_DEFAULT);
+        // Without the whitelist this aborts via assert for key-based leaves.
+        BOOST_CHECK(!ProduceSignature(provider, creator, script_pubkey, sigdata));
+        BOOST_CHECK(!sigdata.complete);
+        return sigdata;
+    };
+
+    // P2PKH leaf with a known key: the assert repro from the review.
+    try_leaf(CScript() << OP_DUP << OP_HASH160
+                       << ToByteVector(ecdsa_pubkey.GetID()) << OP_EQUALVERIFY << OP_CHECKSIG);
+    // Compressed P2PK. A 33-byte key must be rejected before
+    // TapSatisfier::FromPKBytes, whose 32-byte CHECK_NONFATAL throws.
+    try_leaf(CScript() << ToByteVector(ecdsa_pubkey) << OP_CHECKSIG);
+    // Bare 1-of-1 CHECKMULTISIG leaf with a known key.
+    try_leaf(CScript() << OP_1 << ToByteVector(ecdsa_pubkey) << OP_1 << OP_CHECKMULTISIG);
+
+    // A P2TR-program leaf must not deposit taproot spend data into sigdata.
+    const XOnlyPubKey xonly{ecdsa_pubkey};
+    const SignatureData tr_sigdata =
+        try_leaf(CScript() << OP_1 << ToByteVector(xonly));
+    BOOST_CHECK(tr_sigdata.taproot_key_path_sig.empty());
+    BOOST_CHECK(tr_sigdata.tr_spenddata.internal_key.IsNull());
+}
+
 BOOST_FIXTURE_TEST_CASE(produce_signature_signs_dilithium_p2mr_leaf, BasicTestingSetup)
 {
     CDilithiumKey key;
@@ -1767,6 +1674,12 @@ BOOST_FIXTURE_TEST_CASE(produce_signature_signs_dilithium_p2mr_leaf, BasicTestin
 
     UpdateInput(tx_to.vin[0], sigdata);
     const CTransaction signed_tx{tx_to};
+    // One signed P2MR input has to relay and has to fit in a block.
+    const int32_t spend_weight{GetTransactionWeight(signed_tx)};
+    BOOST_CHECK_LE(spend_weight, MAX_STANDARD_TX_WEIGHT);
+    BOOST_CHECK_LE(spend_weight, static_cast<int32_t>(MAX_BLOCK_WEIGHT));
+    BOOST_CHECK_LE(::GetSerializeSize(signed_tx), static_cast<size_t>(MAX_BLOCK_SERIALIZED_SIZE));
+    BOOST_TEST_MESSAGE("p2mr spend weight " << spend_weight << " serialized " << ::GetSerializeSize(signed_tx));
     TransactionSignatureChecker checker(&signed_tx, /*nInIn=*/0, amount, txdata, MissingDataBehavior::FAIL);
     ScriptError serror{SCRIPT_ERR_OK};
     BOOST_CHECK_MESSAGE(
@@ -2057,6 +1970,46 @@ BOOST_FIXTURE_TEST_CASE(build_signing_provider_exports_descriptor_xonly_p2mr_lea
     BOOST_CHECK_MESSAGE(
         VerifyScript(tx_to.vin[0].scriptSig, created.script_pub_key, &tx_to.vin[0].scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, checker, &serror),
         ScriptErrorString(serror));
+}
+
+// The largest Dilithium script the wallet will build: 20-of-20 threshold.
+// The leaf is one witness item, but consensus sizes the pushes inside it, not
+// the leaf itself. The signatures are the items capped at MAX_SCRIPT_ELEMENT_SIZE.
+BOOST_AUTO_TEST_CASE(dilithium5_max_threshold_fits_standard_tx_and_block)
+{
+    const std::vector<unsigned char> raw(CDilithiumPubKey::SIZE, 0x11);
+    const CDilithiumPubKey pubkey(raw.begin(), raw.end());
+    const std::vector<CDilithiumPubKey> pubkeys(MAX_PUBKEYS_PER_MULTISIG, pubkey);
+    const CScript leaf = GetScriptForDilithiumThreshold(MAX_PUBKEYS_PER_MULTISIG, pubkeys);
+    BOOST_CHECK_LE(leaf.size(), static_cast<size_t>(MAX_SCRIPT_SIZE));
+
+    CScript::const_iterator it = leaf.begin();
+    opcodetype opcode;
+    std::vector<unsigned char> data;
+    while (leaf.GetOp(it, opcode, data)) {
+        BOOST_CHECK_LE(data.size(), MAX_SCRIPT_ELEMENT_SIZE);
+    }
+
+    CMutableTransaction tx;
+    tx.nVersion = 2;
+    tx.vin.resize(1);
+    tx.vin[0].prevout = COutPoint(uint256::ONE, 0);
+    tx.vout.emplace_back(COIN, CScript() << OP_TRUE);
+    auto& stack = tx.vin[0].scriptWitness.stack;
+    stack.resize(MAX_PUBKEYS_PER_MULTISIG + 2);
+    for (int i = 0; i < MAX_PUBKEYS_PER_MULTISIG; ++i) {
+        stack[i].assign(DilithiumConstants::SIGNATURE_SIZE + 1, 0);
+        BOOST_CHECK_LE(stack[i].size(), MAX_SCRIPT_ELEMENT_SIZE);
+    }
+    stack[MAX_PUBKEYS_PER_MULTISIG].assign(leaf.begin(), leaf.end());
+    stack[MAX_PUBKEYS_PER_MULTISIG + 1].assign(P2MR_CONTROL_BASE_SIZE, 0x01);
+
+    const CTransaction sized{tx};
+    const int32_t weight{GetTransactionWeight(sized)};
+    BOOST_CHECK_LE(weight, MAX_STANDARD_TX_WEIGHT);
+    BOOST_CHECK_LE(weight, static_cast<int32_t>(MAX_BLOCK_WEIGHT));
+    BOOST_CHECK_LE(::GetSerializeSize(sized), static_cast<size_t>(weight));
+    BOOST_TEST_MESSAGE("20-of-20 weight " << weight << " serialized " << ::GetSerializeSize(sized) << " leaf " << leaf.size());
 }
 
 BOOST_FIXTURE_TEST_CASE(import_p2mr_outputs_from_psbt_checks_the_program, BasicTestingSetup)

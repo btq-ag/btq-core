@@ -164,7 +164,7 @@ std::string GetOpName(opcodetype opcode)
     }
 }
 
-unsigned int CScript::GetSigOpCount(bool fAccurate, bool saturate) const
+unsigned int CScript::GetSigOpCount(bool fAccurate, bool saturate, bool count_checksigadd) const
 {
     uint64_t n = 0;
     const_iterator pc = begin();
@@ -174,7 +174,8 @@ unsigned int CScript::GetSigOpCount(bool fAccurate, bool saturate) const
         opcodetype opcode;
         if (!GetOp(pc, opcode))
             break;
-        if (opcode == OP_CHECKSIG || opcode == OP_CHECKSIGVERIFY)
+        if (opcode == OP_CHECKSIG || opcode == OP_CHECKSIGVERIFY ||
+            (count_checksigadd && opcode == OP_CHECKSIGADD))
             n++;
         else if (opcode == OP_CHECKSIGDILITHIUM || opcode == OP_CHECKSIGDILITHIUMVERIFY)
             n += DILITHIUM_SIGOP_COST;
@@ -189,7 +190,7 @@ unsigned int CScript::GetSigOpCount(bool fAccurate, bool saturate) const
         {
             unsigned int keys = (fAccurate && lastOpcode >= OP_1 && lastOpcode <= OP_16)
                 ? DecodeOP_N(lastOpcode) : MAX_PUBKEYS_PER_MULTISIG;
-            n += keys * DILITHIUM_SIGOP_COST;
+            n += uint64_t{keys} * DILITHIUM_SIGOP_COST;
         }
         lastOpcode = opcode;
     }

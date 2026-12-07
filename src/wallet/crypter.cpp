@@ -6,9 +6,10 @@
 
 #include <common/system.h>
 #include <crypto/aes.h>
+#include <crypto/dilithium_wrapper.h>
+#include <crypto/sha256.h>
 #include <crypto/sha512.h>
 #include <hash.h>
-// #include <crypto/dilithium_key.h> // Temporarily disabled
 
 #include <algorithm>
 #include <vector>
@@ -205,5 +206,54 @@ bool DecryptDilithiumKey(const CKeyingMaterial& vMasterKey, const std::vector<un
     vchSecret.clear();
     return DecryptDilithiumSecret(vMasterKey, vchCryptedSecret, DeriveLegacyDilithiumKeyIV(keyid), vchSecret) &&
            SetDilithiumKeyFromSecret(vchSecret, keyid, key);
+}
+
+uint256 ComputeDilithiumRootID(Span<const unsigned char> root)
+{
+    static constexpr unsigned char domain[] = "BTQ/dilithium-root-id/v1";
+    uint256 out;
+    CSHA256()
+        .Write(domain, sizeof(domain) - 1)
+        .Write(root.data(), root.size())
+        .Finalize(out.begin());
+    return out;
+}
+
+uint256 DeriveDilithiumRootIV(const uint256& root_id)
+{
+    static constexpr unsigned char domain[] = "BTQ/dilithium-root-iv/v1";
+    uint256 out;
+    CSHA256()
+        .Write(domain, sizeof(domain) - 1)
+        .Write(root_id.begin(), root_id.size())
+        .Finalize(out.begin());
+    return out;
+}
+
+bool EncryptDilithiumRoot(const CKeyingMaterial& vMasterKey, Span<const unsigned char> root, const uint256& root_id, std::vector<unsigned char>& vchCryptedRoot)
+{
+    if (root.size() != BTQ_DILITHIUM_SEED_SIZE || root_id.IsNull() || ComputeDilithiumRootID(root) != root_id) {
+        return false;
+    }
+    CKeyingMaterial plaintext(root.begin(), root.end());
+    return EncryptDilithiumSecret(vMasterKey, plaintext, DeriveDilithiumRootIV(root_id), vchCryptedRoot);
+}
+
+bool DecryptDilithiumRoot(const CKeyingMaterial& vMasterKey, const std::vector<unsigned char>& vchCryptedRoot, const uint256& root_id, CKeyingMaterial& root_out)
+{
+    root_out.clear();
+    if (vchCryptedRoot.empty() || root_id.IsNull()) {
+        return false;
+    }
+    CKeyingMaterial plaintext;
+    if (!DecryptDilithiumSecret(vMasterKey, vchCryptedRoot, DeriveDilithiumRootIV(root_id), plaintext)) {
+        return false;
+    }
+    if (plaintext.size() != BTQ_DILITHIUM_SEED_SIZE || ComputeDilithiumRootID(plaintext) != root_id) {
+        plaintext.clear();
+        return false;
+    }
+    root_out = std::move(plaintext);
+    return true;
 }
 } // namespace wallet

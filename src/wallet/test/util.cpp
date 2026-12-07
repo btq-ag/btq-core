@@ -156,6 +156,9 @@ bool MockableBatch::WriteKey(DataStream&& key, DataStream&& value, bool overwrit
         return false;
     }
     SerializeData key_data{key.begin(), key.end()};
+    if (m_fail_write && *m_fail_write && (*m_fail_write)(key_data)) {
+        return false;
+    }
     if (m_write_fault.remaining > 0 && MockableRecordType(key_data) == m_write_fault.type) {
         --m_write_fault.remaining;
         return false;

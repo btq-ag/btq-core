@@ -23,9 +23,8 @@
 #include <vector>
 
 // Maximum number of bytes pushable to the stack
-// Increased to 15000 to support post-quantum signatures and keys. The active
-// parameter set is Dilithium2 (signature 2420 bytes, public key 1312 bytes);
-// 15000 also leaves headroom for higher Dilithium levels and script overhead.
+// Increased to 15000 to support post-quantum signatures and keys. This branch
+// builds Dilithium5 (signature 4627 bytes, public key 2592 bytes).
 static const unsigned int MAX_SCRIPT_ELEMENT_SIZE = 15000;
 
 // Maximum number of non-push operations per script
@@ -39,7 +38,7 @@ static constexpr unsigned int MAX_PUBKEYS_PER_MULTI_A = 999;
 
 // Maximum script length in bytes
 // Increased to 100000 to support complex post-quantum multisig scripts
-// (multiple Dilithium2 signatures/keys plus script overhead).
+// (multiple Dilithium5 signatures/keys plus script overhead).
 static const int MAX_SCRIPT_SIZE = 100000;
 
 // Maximum number of values on script interpreter stack. See doc/protocol/script-resource-limits.md.
@@ -63,18 +62,19 @@ static constexpr unsigned int ANNEX_TAG = 0x50;
 // Validation weight per passing signature (Tapscript only, see BIP 342).
 static constexpr int64_t VALIDATION_WEIGHT_PER_SIGOP_PASSED{50};
 
-// Validation weight per Dilithium signature check with a non-empty signature
+// Validation weight per Dilithium5 signature check with a non-empty signature
 // (P2MR tapscript only). It bounds re-checking one signature with OP_2DUP.
 // OP_CHECKMULTISIGDILITHIUM charges once per key tried, last key first, so
 // a 1-of-n spend signed by the first key pays n times while bringing one
-// signature (2485 bytes of budget with the rest of the witness) and n
-// 1315-byte key pushes. A depth-0 1-of-20 is 28785 weight. 1500 * 20
-// exceeds that, so the charge is 1439 (20 * 1439 = 28780).
-static constexpr int64_t VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED{1439};
+// Dilithium5 signature (4628 bytes with sighash byte) and n 2595-byte key
+// pushes. A depth-0 1-of-20 witness budget is 56592. 20 * 2829 = 56580 fits;
+// 20 * 2830 = 56600 exceeds it.
+static constexpr int64_t VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED{2829};
 // Charged before SCRIPT_VERIFY_DILITHIUM_LIMITS is active.
 static constexpr int64_t VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED_LEGACY{500};
 // Dilithium opcode cost in legacy, P2SH, and witness-v0 sigop accounting,
-// including the pre-P2MR-only witness-v0 keyhash path. P2MR leaves are not
+// including pre-P2MR-only witness-v0 keyhash and pre-dilithium_limits P2MR
+// leaves. Once SCRIPT_VERIFY_DILITHIUM_LIMITS is active, P2MR leaves are not
 // included in the block sigop total. Do not lower 50 without a written DoS
 // argument: these scripts are still counted before execution.
 static constexpr unsigned int DILITHIUM_SIGOP_COST = 50;
@@ -555,9 +555,13 @@ public:
      * CHECKMULTISIGs serialized in scriptSigs are
      * counted more accurately, assuming they are of the form
      *  ... OP_N CHECKMULTISIG ...
+     *
+     * With saturate, a count above UINT_MAX returns UINT_MAX instead of wrapping.
+     * count_checksigadd is retained only for pre-dilithium_limits P2MR witness
+     * accounting; once SCRIPT_VERIFY_DILITHIUM_LIMITS is active, P2MR leaves
+     * contribute 0 block sigops.
      */
-    /** With saturate, a count above UINT_MAX returns UINT_MAX instead of wrapping. */
-    unsigned int GetSigOpCount(bool fAccurate, bool saturate = false) const;
+    unsigned int GetSigOpCount(bool fAccurate, bool saturate = false, bool count_checksigadd = false) const;
 
     /**
      * Accurately count sigOps, including sigOps in

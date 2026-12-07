@@ -1484,7 +1484,7 @@ BOOST_AUTO_TEST_CASE(script_HasValidOps)
     BOOST_CHECK(script.HasValidOps());
     script = ScriptFromHex("ba"); // OP_CHECKSIGADD
     BOOST_CHECK(!script.HasValidOps());
-    script = ScriptFromHex("bf"); // OP_DILITHIUM_PUBKEY
+    script = ScriptFromHex("bf"); // reserved 0xbf
     BOOST_CHECK(!script.HasValidOps());
 }
 
@@ -1835,22 +1835,23 @@ BOOST_AUTO_TEST_CASE(p2mr_dilithium_validation_weight)
     const unsigned int new_flags{P2MR_BASE_FLAGS | SCRIPT_VERIFY_DILITHIUM_LIMITS};
     ScriptError err;
 
-    // The witness (~3.75k bytes) buys ~3.8k of budget: two checks at 1439, seven at 500.
+    // A minimal Dilithium5 witness (~7.23k bytes) buys ~7.28k of budget:
+    // two checks at 2829 (5658 <= 7283 < 8487), fourteen at legacy 500 (7000 <= 7307 < 7500).
     BOOST_CHECK(run(2, new_flags, err));
     BOOST_CHECK(!run(3, new_flags, err));
     BOOST_CHECK_EQUAL(err, SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT);
     BOOST_CHECK(run(3, P2MR_BASE_FLAGS, err));
-    BOOST_CHECK(run(7, P2MR_BASE_FLAGS, err));
-    BOOST_CHECK(!run(8, P2MR_BASE_FLAGS, err));
+    BOOST_CHECK(run(14, P2MR_BASE_FLAGS, err));
+    BOOST_CHECK(!run(15, P2MR_BASE_FLAGS, err));
     BOOST_CHECK_EQUAL(err, SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT);
 }
 
 BOOST_AUTO_TEST_CASE(p2mr_dilithium_multisig_validation_weight)
 {
     // OP_CHECKMULTISIGDILITHIUM charges once per key tried, last key first.
-    // The cheapest honest spend per charge is 1-of-20 signed by the first
-    // key: 20 charges against one signature and twenty key pushes (28785
-    // budget). Signed by the last key it pays one charge.
+    // The cheapest honest Dilithium5 spend per charge is 1-of-20 signed by the
+    // first key: 20 charges against one 4628-byte signature and twenty
+    // 2592-byte key pushes (56592 budget). Signed by the last key it pays one.
     std::vector<CDilithiumKey> keys(MAX_PUBKEYS_PER_MULTISIG);
     CScript leaf;
     leaf << OP_1;
@@ -1864,13 +1865,14 @@ BOOST_AUTO_TEST_CASE(p2mr_dilithium_multisig_validation_weight)
     ScriptError err;
     BOOST_CHECK(VerifyP2MRLeafSpend(leaf, keys.back(), stack, P2MR_BASE_FLAGS | SCRIPT_VERIFY_DILITHIUM_LIMITS, err));
     BOOST_CHECK(VerifyP2MRLeafSpend(leaf, keys.front(), stack, P2MR_BASE_FLAGS | SCRIPT_VERIFY_DILITHIUM_LIMITS, err));
-    static_assert(MAX_PUBKEYS_PER_MULTISIG * VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED <= 28785);
+    static_assert(MAX_PUBKEYS_PER_MULTISIG * VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED <= 56592);
+    static_assert(MAX_PUBKEYS_PER_MULTISIG * (VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED + 1) > 56592);
 }
 
 BOOST_AUTO_TEST_CASE(p2mr_sigop_count_saturates)
 {
     // 1000 sigops per bare OP_CHECKMULTISIGDILITHIUM; this many wraps to 704.
-    // The block sigop total does not use that count for a P2MR witness.
+    // From dilithium_limits onward, the block sigop total does not use that count for P2MR.
     const std::vector<unsigned char> bytes(4294968, OP_CHECKMULTISIGDILITHIUM);
     const CScript leaf(bytes.begin(), bytes.end());
     BOOST_CHECK_EQUAL(leaf.GetSigOpCount(true), 704U);
@@ -1879,7 +1881,6 @@ BOOST_AUTO_TEST_CASE(p2mr_sigop_count_saturates)
     CScriptWitness witness;
     witness.stack = {ToByteVector(leaf), {static_cast<unsigned char>(TAPROOT_LEAF_TAPSCRIPT | 1)}};
     const CScript script_pubkey{CScript() << OP_2 << ToByteVector(uint256::ONE)};
-    BOOST_CHECK_EQUAL(CountWitnessSigOps(CScript(), script_pubkey, &witness, P2MR_BASE_FLAGS), 0U);
     BOOST_CHECK_EQUAL(CountWitnessSigOps(CScript(), script_pubkey, &witness, P2MR_BASE_FLAGS | SCRIPT_VERIFY_DILITHIUM_LIMITS), 0U);
 }
 
@@ -1911,9 +1912,8 @@ static std::vector<unsigned int> AllConsensusFlags()
 /** Precomputed list of all valid combinations of consensus-relevant script validation flags. */
 static const std::vector<unsigned int> ALL_CONSENSUS_FLAGS = AllConsensusFlags();
 
-// 0xbb-0xbe are Dilithium opcodes. 0xbf is reserved. None of them are BIP342
-// OP_SUCCESS. Skip cases whose success or failure executed scripts contain
-// those bytes (GetOp walk), plus known size-limit comment prefixes.
+// Dilithium reclaimed BIP342 OP_SUCCESS 0xbb–0xbf. Skip cases whose success or failure
+// executed scripts contain those opcodes (GetOp walk), plus known size-limit comment prefixes.
 static bool ScriptHasReclaimedDilithiumOpcode(const CScript& script)
 {
     CScript::const_iterator pc = script.begin();
@@ -1989,7 +1989,7 @@ static bool IsDilithiumReclaimedOpSuccessCase(const UniValue& test)
 {
     if (SideHasReclaimedDilithiumOpcode(test, "success")) return true;
     if (SideHasReclaimedDilithiumOpcode(test, "failure")) return true;
-    // Remainder of the known 11-case taproot set: GetOp does not see 0xbb-0xbf inside the
+    // Remainder of the known 11-case taproot set: GetOp does not see 0xbb–0xbf inside the
     // 520/521-byte pushes. These cases assume Bitcoin's 520-byte element limit (failure is 521);
     // BTQ allows 15000 so the failure path succeeds.
     if (test.exists("comment")) {

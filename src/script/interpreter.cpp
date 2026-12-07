@@ -2181,7 +2181,7 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
 
             const valtype& vchPubKey = stack.back();
             // BTQ-AUDIT-048: after DEPLOYMENT_DILITHIUM_P2MR activation the witness-v0
-            // size==1312 heuristic that routed a P2WPKH spend to Dilithium is disabled.
+            // size check that routed a P2WPKH spend to Dilithium is disabled.
             // Dilithium spends must use P2MR (witness v2); a Dilithium-sized key in a v0
             // keyhash spend then falls through to the ECDSA path and is rejected.
             // Pre-activation, keep the historical routing so pre-fork blocks validate.
@@ -2447,9 +2447,24 @@ size_t static WitnessSigOps(int witversion, const std::vector<unsigned char>& wi
         }
     }
 
-    // v1 tapscript and v2 P2MR contribute 0 sigops. GetSigOpCount ignores
-    // OP_CHECKSIGADD and charges every key in a Dilithium threshold leaf.
-    // m_validation_weight_left bounds the signature checks.
+    if (witversion == 2 && witprogram.size() == WITNESS_V2_P2MR_SIZE && witness.stack.size() >= 2) {
+        // From DEPLOYMENT_DILITHIUM_LIMITS onward, v2 P2MR contributes 0 block
+        // sigops (matching BIP342 v1 tapscript); m_validation_weight_left bounds
+        // Dilithium signature checks. Pre-activation blocks keep the historical
+        // P2MR sigop count so running testnet nodes stay consensus-compatible.
+        if (flags & SCRIPT_VERIFY_DILITHIUM_LIMITS) {
+            return 0;
+        }
+        const size_t last = witness.stack.size() - 1;
+        const bool has_annex = !witness.stack[last].empty() && witness.stack[last][0] == ANNEX_TAG;
+        const size_t control_idx = has_annex ? last - 1 : last;
+        if (control_idx < 1) return 0;
+        const size_t script_idx = control_idx - 1;
+
+        CScript subscript(witness.stack[script_idx].begin(), witness.stack[script_idx].end());
+        return subscript.GetSigOpCount(true, /*saturate=*/false, /*count_checksigadd=*/true);
+    }
+
     // Future flags may be implemented here.
     return 0;
 }

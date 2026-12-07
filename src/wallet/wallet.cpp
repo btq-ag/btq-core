@@ -11,6 +11,7 @@
 #include <addresstype.h>
 #include <blockfilter.h>
 #include <chain.h>
+#include <chainparams.h>
 #include <coins.h>
 #include <common/args.h>
 #include <common/settings.h>
@@ -18,6 +19,8 @@
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
+#include <crypto/dilithium_key.h>
+#include <crypto/dilithium_wrapper.h>
 #include <external_signer.h>
 #include <interfaces/chain.h>
 #include <interfaces/handler.h>
@@ -322,10 +325,6 @@ public:
         // them the filter would skip blocks that pay only such addresses
         // and the rescan would silently miss their transactions.
         AddP2MRScripts();
-        // Not-yet-stored Dilithium scripts are in neither the descriptor cache
-        // nor P2MR metadata. Without them MatchesBlock skips the block and the
-        // rescan never sees the output.
-        AddDilithiumLookahead();
     }
 
     void UpdateIfNeeded()
@@ -342,10 +341,9 @@ public:
         }
         // P2MR destinations can also be added while a scan is in progress
         // (e.g. recoverdilithiumkeys from another thread).
-        if (WITH_LOCK(m_wallet.cs_wallet, return m_wallet.ListP2MRMetadata().size()) != m_p2mr_dest_count) {
+        if (WITH_LOCK(m_wallet.cs_wallet, return m_wallet.m_p2mr_metadata_revision) != m_p2mr_revision_seen) {
             AddP2MRScripts();
         }
-        AddDilithiumLookahead();
     }
 
     std::optional<bool> MatchesBlock(const uint256& block_hash) const
@@ -364,20 +362,10 @@ private:
     std::map<uint256, int32_t> m_last_range_ends;
     GCSFilter::ElementSet m_filter_set;
 
-    /** Number of P2MR destinations already folded into the filter. */
-    size_t m_p2mr_dest_count{0};
-
-    /** First Dilithium index not yet inserted, per LEGACY descriptor id.
-     *  UpdateIfNeeded extends this when the counter moves. It does not
-     *  derive the indexes already in the set. */
-    std::map<uint256, int32_t> m_dilithium_filled_end;
-
-    void AddDilithiumLookahead()
-    {
-        for (const CScript& script : m_wallet.FetchDilithiumRescanScripts(m_dilithium_filled_end)) {
-            m_filter_set.emplace(script.begin(), script.end());
-        }
-    }
+    /** Wallet P2MR metadata revision already folded into the filter. A
+     *  revision, not a size: an erase plus an add leaves the size unchanged
+     *  but the filter must still learn the new destination. */
+    uint64_t m_p2mr_revision_seen{0};
 
     void AddScriptPubKeys(const DescriptorScriptPubKeyMan* desc_spkm, int32_t last_range_end = 0)
     {
@@ -389,11 +377,9 @@ private:
     void AddP2MRScripts()
     {
         LOCK(m_wallet.cs_wallet);
-        // This tree stores P2MR metadata in the address book, not a side map.
-        const auto records = m_wallet.ListP2MRMetadata();
-        m_p2mr_dest_count = records.size();
-        for (const auto& record : records) {
-            const CScript script_pub_key = GetScriptForDestination(std::get<0>(record));
+        m_p2mr_revision_seen = m_wallet.m_p2mr_metadata_revision;
+        for (const auto& [dest, entries] : m_wallet.m_p2mr_metadata) {
+            const CScript script_pub_key = GetScriptForDestination(dest);
             m_filter_set.emplace(script_pub_key.begin(), script_pub_key.end());
         }
     }
@@ -887,6 +873,13 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
             }
         }
 
+        if (!EncryptDilithiumRoot(_vMasterKey, *encrypted_batch)) {
+            encrypted_batch->TxnAbort();
+            delete encrypted_batch;
+            encrypted_batch = nullptr;
+            assert(false);
+        }
+
         // Encryption was introduced in version 0.4.0
         SetMinVersion(FEATURE_WALLETCRYPT, encrypted_batch);
 
@@ -1282,48 +1275,6 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const SyncTxS
 
         bool fExisted = mapWallet.count(tx.GetHash()) != 0;
         if (fExisted && !fUpdate) return false;
-
-        // Seed-restore outputs are not IsMine yet: a used single-leaf P2MR or
-        // Dilithium pubkeyhash is not in the descriptor cache, so the check
-        // below would drop the tx and the next Dilithium key would reissue
-        // index 0. Only an old-block rescan imports those keys. A mempool
-        // transaction does not.
-        if (rescanning_old_block) {
-            bool stored_dilithium_key = false;
-            for (const CTxOut& txout : tx.vout) {
-                for (bool internal : {false, true}) {
-                    auto* desc = dynamic_cast<DescriptorScriptPubKeyMan*>(GetScriptPubKeyMan(OutputType::LEGACY, internal));
-                    if (!desc) continue;
-                    const std::optional<int32_t> match = desc->FindDilithiumIndexForScript(txout.scriptPubKey);
-                    if (!match) continue;
-                    const int32_t range_begin = desc->GetDilithiumNextIndex();
-                    if (*match < range_begin) continue;
-                    bool recovered = true;
-                    for (int32_t index = range_begin; index <= *match; ++index) {
-                        const auto key = desc->GetDilithiumKeyForIndex(index);
-                        if (!key) {
-                            WalletLogPrintf("%s: Dilithium restore stopped at index %d\n", __func__, index);
-                            recovered = false;
-                            break;
-                        }
-                        // Change stays out of the address book, or IsChange treats it as receive.
-                        const auto created = RecoverDilithiumKeyAsP2MR(*this, *desc, *key, /*add_to_address_book=*/!internal);
-                        if (!created) {
-                            WalletLogPrintf("%s: Dilithium restore of index %d failed: %s\n", __func__, index, util::ErrorString(created).original);
-                            recovered = false;
-                            break;
-                        }
-                        stored_dilithium_key = true;
-                    }
-                    // Locked, missing descriptor key, or a failed store: leave the counter.
-                    // Keys already written are skipped the next time this script is seen.
-                    if (!recovered) continue;
-                    desc->CommitDilithiumNextIndex(*match + 1);
-                }
-            }
-            if (stored_dilithium_key) m_ismine_cache.clear();
-        }
-
         if (fExisted || IsMine(tx) || IsFromMe(tx))
         {
             /* Check if any keys in the wallet keypool that were supposed to be unused
@@ -1334,8 +1285,7 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const SyncTxS
 
             // loop though all outputs
             for (const CTxOut& txout: tx.vout) {
-                std::set<ScriptPubKeyMan*> spk_mans = GetScriptPubKeyMans(txout.scriptPubKey);
-                for (const auto& spk_man : spk_mans) {
+                for (const auto& spk_man : GetScriptPubKeyMans(txout.scriptPubKey)) {
                     auto destinations = spk_man->MarkUnusedAddresses(txout.scriptPubKey);
                     // Marking a used key can derive more keys from an inactive HD
                     // seed. Previously unknown scripts may now belong to us.
@@ -2271,6 +2221,7 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<COutPoint,
     // builders/keys and retry so ordinary send/fund paths can spend Dilithium
     // (and other) P2MR leaves without requiring signp2mrtransaction.
     // Read only the entries for the coins being spent, once per destination.
+    // cs_wallet is already held (AssertLockHeld above); the helpers require it.
     std::set<WitnessV2P2MR> p2mr_outputs;
     for (const auto& [outpoint, coin] : coins) {
         CTxDestination dest;
@@ -2394,13 +2345,33 @@ TransactionError CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bool& comp
         }
 
         const auto entry{GetP2MRByScript(*this, *script)};
-        if (!entry) continue;
+        int witness_version{0};
+        std::vector<unsigned char> witness_program;
+        const bool is_p2mr{script->IsWitnessProgram(witness_version, witness_program) &&
+                           witness_version == 2 && witness_program.size() == WITNESS_V2_P2MR_SIZE};
+        if (!entry && (!is_p2mr || input.m_p2mr_scripts.empty())) continue;
 
         if (sign && input.sighash_type && *input.sighash_type != sighash_type) {
             return TransactionError::SIGHASH_MISMATCH;
         }
 
-        const FlatSigningProvider provider{BuildP2MRSigningProviderForDestination(*this, entry->dest)};
+        FlatSigningProvider provider;
+        if (entry) {
+            provider = BuildP2MRSigningProviderForDestination(*this, entry->dest);
+        } else {
+            // External cosigner: this wallet holds a key behind one of the
+            // leaves (e.g. the schnorr half of a hybrid leaf) but has no
+            // record of the tree. The PSBT carries the leaf scripts and
+            // control blocks, which the decoder already bound to the input's
+            // witness program, so keys are all this wallet can add.
+            std::vector<P2MRTreeLeaf> leaves;
+            leaves.reserve(input.m_p2mr_scripts.size());
+            for (const auto& [leaf, _] : input.m_p2mr_scripts) {
+                leaves.push_back({/*depth=*/0, /*leaf_version=*/static_cast<uint8_t>(leaf.second), /*script=*/leaf.first});
+            }
+            provider = BuildP2MRLeafKeyProvider(*this, leaves);
+            if (provider.keys.empty() && provider.dilithium_keys.empty()) continue;
+        }
         if (SignPSBTInput(HidingSigningProvider(&provider, /*hide_secret=*/!sign, /*hide_origin=*/!bip32derivs),
                           psbtx, i, &txdata, sighash_type, /*out_sigdata=*/nullptr, finalize) &&
             n_signed) {
@@ -2454,9 +2425,16 @@ OutputType CWallet::TransactionChangeType(const std::optional<OutputType>& chang
 {
     AssertLockHeld(cs_wallet);
 
-    // If -changetype is specified, always use that change type.
+    // If -changetype is specified, always use that change type. When the
+    // wallet is quantum-only and the explicit type is classical, the reserve
+    // step below refuses to mint it, so the send fails loudly instead of the
+    // preference being silently overridden.
     if (change_type) {
         return *change_type;
+    }
+
+    if (IsWalletFlagSet(WALLET_FLAG_QUANTUM_ONLY)) {
+        return OutputType::P2MR;
     }
 
     bool any_tr{false};
@@ -2480,10 +2458,10 @@ OutputType CWallet::TransactionChangeType(const std::optional<OutputType>& chang
         }
     }
 
-    // Change follows the inputs too. Spending a P2MR UTXO to a classical
-    // recipient must not move the remainder onto an ECDSA script. Only
-    // preselected inputs are visible here; automatic selection has not run.
-    // CreateTransactionInternal swaps the change script after selection.
+    // Change follows the inputs too (Quarks F2.4): spending a P2MR UTXO to a
+    // classical recipient must not move the remainder of the quantum-safe
+    // balance onto an ECDSA script. Only preselected inputs can be inspected
+    // here; automatic selection has not run yet.
     if (coin_control && !any_quantum_safe) {
         for (const COutPoint& outpoint : coin_control->ListSelected()) {
             CTxOut prevout;
@@ -2516,10 +2494,12 @@ OutputType CWallet::TransactionChangeType(const std::optional<OutputType>& chang
     // was never a statement about post-quantum custody, whereas paying a
     // Dilithium recipient is. An explicit -changetype still wins, above.
     //
-    // Watch-only and blank wallets are excluded because P2MR change needs a
-    // Dilithium key the wallet can derive; without one they would lose the
-    // ability to fund a transaction at all.
-    if (any_quantum_safe && !IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) && !IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET)) {
+    // Watch-only and unseeded blank wallets are excluded because P2MR change
+    // needs a Dilithium key the wallet can derive; without one they would lose
+    // the ability to fund a transaction at all. Blank wallets that imported an
+    // independent PQ root (issue #354) and a descriptor manager CAN derive P2MR
+    // change and should keep quantum-safe change.
+    if (any_quantum_safe && CanDeriveDilithiumChange()) {
         return OutputType::P2MR;
     }
 
@@ -2760,6 +2740,9 @@ util::Result<CTxDestination> CWallet::GetNewDestination(const OutputType type, c
         if (!created) return util::Error{util::ErrorString(created)};
         return created->dest;
     }
+    if (IsWalletFlagSet(WALLET_FLAG_QUANTUM_ONLY)) {
+        return util::Error{strprintf(_("This wallet is quantum-only and will not create a %s address. Use address type \"p2mr\"."), FormatOutputType(type))};
+    }
     // No spk manager is registered under the Dilithium types; the Dilithium
     // destinations are minted by the manager of the matching classical type
     // (see rpc/dilithium.cpp). Look that one up, so a refusal comes back as the
@@ -2888,6 +2871,10 @@ util::Result<CTxDestination> ReserveDestination::GetReservedDestination(bool int
         return address;
     }
 
+    if (pwallet->IsWalletFlagSet(WALLET_FLAG_QUANTUM_ONLY)) {
+        return util::Error{strprintf(_("This wallet is quantum-only and will not create a %s address. Use address type \"p2mr\"."), FormatOutputType(type))};
+    }
+
     m_spk_man = pwallet->GetScriptPubKeyMan(type, internal);
     if (!m_spk_man) {
         return util::Error{strprintf(_("Error: No %s addresses available."), FormatOutputType(type))};
@@ -2989,13 +2976,6 @@ void CWallet::ListLockedCoins(std::vector<COutPoint>& vOutpts) const
 
 /** @} */ // end of Actions
 
-/** How many blocks below the tip an inferred key-birth height must sit.
- *  The tip can be reorganized, so keys with no older wallet tx are anchored
- *  this deep. This margin is a reorg depth. It is not one day of blocks.
- *  Upstream Bitcoin uses the same 144. Blocks are 60 seconds, so the
- *  window is 2.4 hours. */
-static constexpr int KEY_BIRTH_REORG_DEPTH{144};
-
 void CWallet::GetKeyBirthTimes(std::map<CKeyID, int64_t>& mapKeyBirth) const {
     AssertLockHeld(cs_wallet);
     mapKeyBirth.clear();
@@ -3003,7 +2983,7 @@ void CWallet::GetKeyBirthTimes(std::map<CKeyID, int64_t>& mapKeyBirth) const {
     // map in which we'll infer heights of other keys
     std::map<CKeyID, const TxStateConfirmed*> mapKeyFirstBlock;
     TxStateConfirmed max_confirm{uint256{}, /*height=*/-1, /*index=*/-1};
-    max_confirm.confirmed_block_height = GetLastBlockHeight() > KEY_BIRTH_REORG_DEPTH ? GetLastBlockHeight() - KEY_BIRTH_REORG_DEPTH : 0;
+    max_confirm.confirmed_block_height = GetLastBlockHeight() > 144 ? GetLastBlockHeight() - 144 : 0; // the tip can be reorganized; use a 144-block reorg-depth safety margin (a depth, not a day)
     CHECK_NONFATAL(chain().findAncestorByHeight(GetLastBlockHash(), max_confirm.confirmed_block_height, FoundBlock().hash(max_confirm.confirmed_block_hash)));
 
     {
@@ -3081,7 +3061,7 @@ void CWallet::GetKeyBirthTimes(std::map<CKeyID, int64_t>& mapKeyBirth) const {
  *   the block time.
  *
  * For more information see CWalletTx::nTimeSmart,
- * https://bitcointalk.org/?topic=54527, or
+ * https://btqtalk.org/?topic=54527, or
  * https://github.com/bitcoin/bitcoin/pull/1393.
  */
 unsigned int CWallet::ComputeTimeSmart(const CWalletTx& wtx, bool rescanning_old_block) const
@@ -3165,18 +3145,11 @@ bool CWallet::IsAddressPreviouslySpent(const CTxDestination& dest) const
     return false;
 }
 
-namespace {
-constexpr std::string_view P2MR_RECEIVE_REQUEST_PREFIX{"rrp2mr:"};
-} // namespace
-
 std::vector<std::string> CWallet::GetAddressReceiveRequests() const
 {
-    // Leftover rrp2mr: rows are P2MR JSON, not RecentRequestEntry bytes.
-    // The GUI unserializes every value returned here (Quarks F2.17).
     std::vector<std::string> values;
     for (const auto& [dest, entry] : m_address_book) {
         for (const auto& [id, request] : entry.receive_requests) {
-            if (id.rfind(P2MR_RECEIVE_REQUEST_PREFIX, 0) == 0) continue;
             values.emplace_back(request);
         }
     }
@@ -3225,24 +3198,27 @@ bool CWallet::SetP2MRMetadata(WalletBatch& batch, const CTxDestination& dest, co
         return false;
     }
     m_p2mr_metadata[dest][id] = value;
+    ++m_p2mr_metadata_revision;
     m_ismine_cache.erase(GetScriptForDestination(dest));
     return true;
 }
 
 bool CWallet::EraseP2MRMetadata(WalletBatch& batch, const CTxDestination& dest, const std::string& id)
 {
-    // Drop the p2mrmeta row (LOW-19) and any leftover rrp2mr: receive-request
-    // copy so FundP2MR rollback cannot leave an orphaned tree (INFO-15).
     if (!batch.EraseP2MRMetadata(dest, id)) return false;
-    if (auto dest_it = m_p2mr_metadata.find(dest); dest_it != m_p2mr_metadata.end()) {
-        dest_it->second.erase(id);
-        if (dest_it->second.empty()) m_p2mr_metadata.erase(dest_it);
+    const auto it = m_p2mr_metadata.find(dest);
+    if (it != m_p2mr_metadata.end()) {
+        it->second.erase(id);
+        if (it->second.empty()) m_p2mr_metadata.erase(it);
     }
-    EraseAddressReceiveRequest(batch, dest, std::string(P2MR_RECEIVE_REQUEST_PREFIX) + id);
-    // A spendable hit stays cached. Leaving it makes DelAddressBook refuse
-    // to drop the destination this call just created.
+    ++m_p2mr_metadata_revision;
     m_ismine_cache.erase(GetScriptForDestination(dest));
     return true;
+}
+
+const std::map<std::string, std::string>* CWallet::GetP2MRMetadataForDest(const CTxDestination& dest) const
+{
+    return common::FindKey(m_p2mr_metadata, dest);
 }
 
 bool CWallet::GetP2MRMetadata(const CTxDestination& dest, const std::string& id, std::string& value) const
@@ -3254,7 +3230,6 @@ bool CWallet::GetP2MRMetadata(const CTxDestination& dest, const std::string& id,
     value = *meta;
     return true;
 }
-
 
 std::vector<std::tuple<CTxDestination, std::string, std::string>> CWallet::ListP2MRMetadata(const CTxDestination& dest) const
 {
@@ -3827,8 +3802,21 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn, bool accept_no_keys)
 {
     {
         LOCK(cs_wallet);
+        bool any_key_decrypted = false;
         for (const auto& spk_man_pair : m_spk_managers) {
             if (!spk_man_pair.second->CheckDecryptionKey(vMasterKeyIn, accept_no_keys)) {
+                return false;
+            }
+            if (spk_man_pair.second->HavePrivateKeys()) {
+                any_key_decrypted = true;
+            }
+        }
+        if (HasDilithiumRoot()) {
+            if (!CheckDilithiumRootDecryptionKey(vMasterKeyIn)) {
+                if (any_key_decrypted) {
+                    LogPrintf("The wallet is probably corrupted: Dilithium root failed to decrypt.\n");
+                    throw std::runtime_error("Error unlocking wallet: Dilithium root failed to decrypt. Your wallet file may be corrupt.");
+                }
                 return false;
             }
         }
@@ -3859,20 +3847,6 @@ std::set<ScriptPubKeyMan*> CWallet::GetAllScriptPubKeyMans() const
         spk_mans.insert(spk_man_pair.second.get());
     }
     return spk_mans;
-}
-
-std::vector<CScript> CWallet::FetchDilithiumRescanScripts(std::map<uint256, int32_t>& filled_end) const
-{
-    LOCK(cs_wallet);
-    std::vector<CScript> out;
-    for (bool internal : {false, true}) {
-        auto* desc = dynamic_cast<DescriptorScriptPubKeyMan*>(GetScriptPubKeyMan(OutputType::LEGACY, internal));
-        if (!desc) continue;
-        const uint256 id{desc->GetID()};
-        int32_t& filled = filled_end[id];
-        filled = desc->AppendDilithiumLookaheadScripts(filled, out);
-    }
-    return out;
 }
 
 ScriptPubKeyMan* CWallet::GetScriptPubKeyMan(const OutputType& type, bool internal) const
@@ -3913,6 +3887,11 @@ std::unique_ptr<SigningProvider> CWallet::GetSolvingProvider(const CScript& scri
 
 std::unique_ptr<SigningProvider> CWallet::GetSolvingProvider(const CScript& script, SignatureData& sigdata) const
 {
+    // Take cs_wallet before any ScriptPubKeyMan lock. For an encrypted wallet,
+    // DescriptorScriptPubKeyMan reads Dilithium keys under cs_desc_man and calls
+    // IsLocked(), which takes cs_wallet; callers such as WalletImpl::getPubKey
+    // do not hold it, which would reverse the cs_wallet -> cs_desc_man order.
+    LOCK(cs_wallet);
     for (const auto& spk_man_pair : m_spk_managers) {
         if (spk_man_pair.second->CanProvide(script, sigdata)) {
             if (auto provider = spk_man_pair.second->GetSolvingProvider(script)) {
@@ -3920,14 +3899,10 @@ std::unique_ptr<SigningProvider> CWallet::GetSolvingProvider(const CScript& scri
             }
         }
     }
-    // Tracked P2MR scriptPubKeys are owned via wallet metadata, not descriptors.
-    // Callers of GetSolvingProvider are not required to hold cs_wallet, but the
-    // P2MR metadata lookups are; take it here (cs_wallet is recursive).
-    {
-        LOCK(cs_wallet);
-        if (auto entry = GetP2MRByScript(*this, script)) {
-            return std::make_unique<FlatSigningProvider>(BuildP2MRSigningProviderForDestination(*this, entry->dest));
-        }
+    // Tracked P2MR scriptPubKeys live in wallet metadata, not descriptors.
+    // cs_wallet is already held above.
+    if (auto entry = GetP2MRByScript(*this, script)) {
+        return std::make_unique<FlatSigningProvider>(BuildP2MRSigningProviderForDestination(*this, entry->dest));
     }
     return nullptr;
 }
@@ -3965,12 +3940,8 @@ LegacyScriptPubKeyMan* CWallet::GetOrCreateLegacyScriptPubKeyMan()
 void CWallet::AddScriptPubKeyMan(const uint256& id, std::unique_ptr<ScriptPubKeyMan> spkm_man)
 {
     const auto& spkm = m_spk_managers[id] = std::move(spkm_man);
-    {
-        // Wallet setup and load reach here without cs_wallet; the cache is
-        // guarded by it. Recursive, so callers that hold it are fine.
-        LOCK(cs_wallet);
-        m_ismine_cache.clear();
-    }
+    // cs_wallet is recursive; some callers already hold it, wallet setup does not.
+    WITH_LOCK(cs_wallet, m_ismine_cache.clear());
 
     // Update birth time if needed
     FirstKeyTimeChanged(spkm.get(), spkm->GetTimeFirstKey());
@@ -3997,9 +3968,13 @@ bool CWallet::WithEncryptionKey(std::function<bool (const CKeyingMaterial&)> cb)
     return cb(vMasterKey);
 }
 
-bool CWallet::HaveDilithiumKeyAnywhere(const CKeyID& keyid) const
+bool CWallet::HaveDilithiumKeyAnywhere(const CKeyID& keyid) const NO_THREAD_SAFETY_ANALYSIS
 {
-    LOCK(cs_wallet);
+    // GenerateNewDilithiumKey holds cs_wallet, but no manager lock, while
+    // this lookup checks managers one at a time. The analysis attribute is
+    // required because WalletStorage has no mutex to name, so clang cannot see
+    // the cs_wallet requirement on this override.
+    AssertLockHeld(cs_wallet);
     for (ScriptPubKeyMan* spk_man : GetAllScriptPubKeyMans()) {
         if (auto* desc_spk_man = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man)) {
             LOCK(desc_spk_man->cs_desc_man);
@@ -4066,6 +4041,307 @@ void CWallet::SetupDescriptorScriptPubKeyMans(const CExtKey& master_key)
             AddActiveScriptPubKeyMan(id, t, internal);
         }
     }
+
+    if (!IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        if (!SetupDilithiumRoot()) {
+            throw std::runtime_error(std::string(__func__) + ": Could not setup independent Dilithium root secret");
+        }
+    }
+}
+
+bool CWallet::HasDilithiumRoot() const
+{
+    AssertLockHeld(cs_wallet);
+    return !m_dilithium_root_id.IsNull();
+}
+
+uint256 CWallet::GetDilithiumRootID() const
+{
+    AssertLockHeld(cs_wallet);
+    return m_dilithium_root_id;
+}
+
+util::Result<CKeyingMaterial> CWallet::GetDilithiumRoot() const
+{
+    AssertLockHeld(cs_wallet);
+    if (IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        return util::Error{_("Error: Private keys are disabled for this wallet")};
+    }
+    if (HasEncryptionKeys() && IsLocked()) {
+        return util::Error{_("Error: Please enter the wallet passphrase with walletpassphrase first.")};
+    }
+    if (!HasDilithiumRoot()) {
+        return util::Error{_("Error: Independent Dilithium root secret is not available")};
+    }
+    if (HasEncryptionKeys()) {
+        CKeyingMaterial root;
+        if (!DecryptDilithiumRoot(vMasterKey, m_crypted_dilithium_root, m_dilithium_root_id, root)) {
+            return util::Error{_("Error: Failed to decrypt Dilithium root secret")};
+        }
+        return root;
+    }
+    if (m_dilithium_root.size() != BTQ_DILITHIUM_SEED_SIZE || ComputeDilithiumRootID(m_dilithium_root) != m_dilithium_root_id) {
+        return util::Error{_("Error: Dilithium root secret is invalid")};
+    }
+    return m_dilithium_root;
+}
+
+bool CWallet::SetupDilithiumRoot()
+{
+    AssertLockHeld(cs_wallet);
+    CKeyingMaterial root(BTQ_DILITHIUM_SEED_SIZE);
+    do {
+        GetStrongRandBytes(Span{root});
+    } while (std::all_of(root.begin(), root.end(), [](unsigned char b) { return b == 0; }));
+    const auto res = SetDilithiumRoot(root, /*replace=*/true);
+    return static_cast<bool>(res);
+}
+
+util::Result<bool> CWallet::SetDilithiumRoot(Span<const unsigned char> root, bool replace)
+{
+    AssertLockHeld(cs_wallet);
+    if (!IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+        return util::Error{_("Error: Dilithium root secret is only supported for descriptor wallets")};
+    }
+    if (IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        return util::Error{_("Error: Cannot set Dilithium root secret on a wallet with private keys disabled")};
+    }
+    if (root.size() != BTQ_DILITHIUM_SEED_SIZE) {
+        return util::Error{_("Error: Dilithium root secret must be 32 bytes")};
+    }
+    if (std::all_of(root.begin(), root.end(), [](unsigned char b) { return b == 0; })) {
+        return util::Error{_("Error: Dilithium root secret must not be all zeros")};
+    }
+    if (HasEncryptionKeys() && IsLocked()) {
+        return util::Error{_("Error: Please enter the wallet passphrase with walletpassphrase first.")};
+    }
+
+    const uint256 new_root_id = ComputeDilithiumRootID(root);
+    if (HasDilithiumRoot()) {
+        if (m_dilithium_root_id == new_root_id) {
+            return false;
+        }
+        if (!replace) {
+            return util::Error{_("Error: Wallet already has a different Dilithium root secret. Pass replace=true to overwrite it.")};
+        }
+    }
+
+    const bool replaced = HasDilithiumRoot();
+    std::vector<unsigned char> crypted_root;
+    CPrivKey plain_root;
+    if (HasEncryptionKeys()) {
+        if (!wallet::EncryptDilithiumRoot(vMasterKey, root, new_root_id, crypted_root)) {
+            return util::Error{_("Error: Failed to encrypt Dilithium root secret")};
+        }
+    } else {
+        plain_root.assign(root.begin(), root.end());
+    }
+
+    WalletBatch batch(GetDatabase());
+    if (!batch.TxnBegin()) {
+        return util::Error{_("Error: Failed to begin database transaction for Dilithium root")};
+    }
+
+    // Write the mandatory flag together with the root record in one transaction
+    // so older binaries refuse to open the wallet rather than silently falling
+    // back to secp256k1 derivation.
+    const bool set_flag = !IsWalletFlagSet(WALLET_FLAG_DILITHIUM_ROOT);
+    if (set_flag && !batch.WriteWalletFlags(m_wallet_flags | WALLET_FLAG_DILITHIUM_ROOT)) {
+        batch.TxnAbort();
+        return util::Error{_("Error: Failed to write wallet flags for Dilithium root")};
+    }
+
+    if (HasEncryptionKeys()) {
+        if (!batch.WriteCryptedDilithiumRoot(new_root_id, crypted_root)) {
+            batch.TxnAbort();
+            return util::Error{_("Error: Failed to write encrypted Dilithium root secret")};
+        }
+    } else {
+        if (!batch.WriteDilithiumRoot(new_root_id, plain_root)) {
+            batch.TxnAbort();
+            return util::Error{_("Error: Failed to write Dilithium root secret")};
+        }
+    }
+
+    // Start the new root's derivation sequences from index 0; already-materialized
+    // keys remain stored and HaveDilithiumKeyAnywhere prevents reissuing them.
+    for (const auto& spk_man_pair : m_spk_managers) {
+        if (auto* desc = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man_pair.second.get())) {
+            if (!desc->ResetDilithiumNextIndex(batch)) {
+                batch.TxnAbort();
+                return util::Error{_("Error: Failed to reset Dilithium key index")};
+            }
+        }
+    }
+
+    if (!batch.TxnCommit()) {
+        batch.TxnAbort();
+        return util::Error{_("Error: Failed to commit Dilithium root secret to wallet database")};
+    }
+
+    if (set_flag) {
+        m_wallet_flags |= WALLET_FLAG_DILITHIUM_ROOT;
+    }
+    m_dilithium_root_id = new_root_id;
+    if (HasEncryptionKeys()) {
+        m_dilithium_root.clear();
+        m_crypted_dilithium_root = std::move(crypted_root);
+    } else {
+        m_dilithium_root = std::move(plain_root);
+        m_crypted_dilithium_root.clear();
+    }
+
+    return replaced;
+}
+
+bool CWallet::LoadDilithiumRoot(const uint256& root_id, const CKeyingMaterial& root)
+{
+    AssertLockHeld(cs_wallet);
+    if (HasDilithiumRoot() || HasEncryptionKeys()) {
+        return false;
+    }
+    if (root_id.IsNull() || root.size() != BTQ_DILITHIUM_SEED_SIZE || ComputeDilithiumRootID(root) != root_id) {
+        return false;
+    }
+    m_dilithium_root_id = root_id;
+    m_dilithium_root = root;
+    m_crypted_dilithium_root.clear();
+    return true;
+}
+
+bool CWallet::LoadCryptedDilithiumRoot(const uint256& root_id, const std::vector<unsigned char>& crypted_root)
+{
+    AssertLockHeld(cs_wallet);
+    if (HasDilithiumRoot() || !HasEncryptionKeys()) {
+        return false;
+    }
+    if (root_id.IsNull() || crypted_root.empty()) {
+        return false;
+    }
+    m_dilithium_root_id = root_id;
+    m_dilithium_root.clear();
+    m_crypted_dilithium_root = crypted_root;
+    return true;
+}
+
+bool CWallet::EncryptDilithiumRoot(const CKeyingMaterial& master_key, WalletBatch& batch)
+{
+    AssertLockHeld(cs_wallet);
+    if (!HasDilithiumRoot()) {
+        return true;
+    }
+    if (!m_crypted_dilithium_root.empty() || m_dilithium_root.size() != BTQ_DILITHIUM_SEED_SIZE) {
+        return false;
+    }
+    std::vector<unsigned char> crypted_root;
+    if (!wallet::EncryptDilithiumRoot(master_key, m_dilithium_root, m_dilithium_root_id, crypted_root)) {
+        return false;
+    }
+    if (!batch.WriteCryptedDilithiumRoot(m_dilithium_root_id, crypted_root)) {
+        return false;
+    }
+    m_crypted_dilithium_root = std::move(crypted_root);
+    m_dilithium_root.clear();
+    return true;
+}
+
+bool CWallet::CheckDilithiumRootDecryptionKey(const CKeyingMaterial& master_key) const
+{
+    AssertLockHeld(cs_wallet);
+    if (!HasDilithiumRoot()) {
+        return true;
+    }
+    if (!m_dilithium_root.empty() || m_crypted_dilithium_root.empty()) {
+        return false;
+    }
+    CKeyingMaterial plain;
+    return DecryptDilithiumRoot(master_key, m_crypted_dilithium_root, m_dilithium_root_id, plain);
+}
+
+util::Result<CDilithiumKey> CWallet::DeriveDilithiumKeyFromRoot(bool internal, int32_t index) const
+{
+    AssertLockHeld(cs_wallet);
+    if (index < 0) {
+        return util::Error{_("Error: Dilithium key index must be non-negative")};
+    }
+    auto root_res = GetDilithiumRoot();
+    if (!root_res) {
+        return util::Error{util::ErrorString(root_res)};
+    }
+
+    CDilithiumExtKey master;
+    CDilithiumExtKey purpose;
+    CDilithiumExtKey coin;
+    CDilithiumExtKey account;
+    CDilithiumExtKey branch;
+    CDilithiumExtKey child;
+
+    master.SetSeed(MakeByteSpan(*root_res));
+    constexpr uint32_t HARDENED_BIT{0x80000000u};
+    const uint32_t coin_type = Params().IsTestChain() ? 1u : 0u;
+    const uint32_t branch_index = internal ? 1u : 0u;
+    if (!master.Derive(purpose, 360u | HARDENED_BIT) ||
+        !purpose.Derive(coin, coin_type | HARDENED_BIT) ||
+        !coin.Derive(account, 0u | HARDENED_BIT) ||
+        !account.Derive(branch, branch_index | HARDENED_BIT) ||
+        !branch.Derive(child, static_cast<uint32_t>(index) | HARDENED_BIT) ||
+        !child.key.IsValid()) {
+        return util::Error{_("Error: Failed to derive Dilithium key from wallet root")};
+    }
+    return child.key;
+}
+
+DescriptorScriptPubKeyMan* CWallet::GetDilithiumDescriptorManager(bool internal) const
+{
+    AssertLockHeld(cs_wallet);
+    if (auto* desc = dynamic_cast<DescriptorScriptPubKeyMan*>(GetScriptPubKeyMan(OutputType::LEGACY, internal))) {
+        return desc;
+    }
+    if (internal) {
+        if (auto* desc = dynamic_cast<DescriptorScriptPubKeyMan*>(GetScriptPubKeyMan(OutputType::LEGACY, /*internal=*/false))) {
+            return desc;
+        }
+    }
+    if (!HasDilithiumRoot()) {
+        return nullptr;
+    }
+    // With an independent PQ root, Dilithium derivation does not depend on a
+    // single-key LEGACY descriptor, so any descriptor manager can hold the
+    // materialized keys and sequence index.
+    for (bool try_internal : {internal, !internal}) {
+        for (OutputType t : {OutputType::BECH32, OutputType::BECH32M, OutputType::P2SH_SEGWIT}) {
+            if (auto* desc = dynamic_cast<DescriptorScriptPubKeyMan*>(GetScriptPubKeyMan(t, try_internal))) {
+                return desc;
+            }
+        }
+    }
+    for (const auto& spk_man_pair : m_spk_managers) {
+        if (auto* desc = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man_pair.second.get())) {
+            return desc;
+        }
+    }
+    return nullptr;
+}
+
+bool CWallet::IsInternalDescriptorManager(const DescriptorScriptPubKeyMan* spk_man) const
+{
+    AssertLockHeld(cs_wallet);
+    for (const auto& [type, mgr] : m_internal_spk_managers) {
+        if (mgr == spk_man) return true;
+    }
+    return false;
+}
+
+bool CWallet::CanDeriveDilithiumChange() const
+{
+    AssertLockHeld(cs_wallet);
+    if (IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        return false;
+    }
+    if (!IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET)) {
+        return true;
+    }
+    return HasDilithiumRoot() && GetDilithiumDescriptorManager(/*internal=*/true) != nullptr;
 }
 
 void CWallet::SetupDescriptorScriptPubKeyMans()
@@ -4342,6 +4618,47 @@ bool CWallet::MigrateToSQLite(bilingual_str& error)
     return true;
 }
 
+static bool MigrateLegacyDilithiumKeys(CWallet& wallet, const std::vector<MigrationDilithiumKey>& keys, bilingual_str& error)
+    EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    for (const MigrationDilithiumKey& mig : keys) {
+        // Same manager importdilithiumkey writes to: the first descriptor manager.
+        DescriptorScriptPubKeyMan* desc = nullptr;
+        for (ScriptPubKeyMan* spk_man : wallet.GetAllScriptPubKeyMans()) {
+            desc = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man);
+            if (desc) break;
+        }
+        if (!desc) {
+            error = _("Error: Could not migrate Dilithium key");
+            return false;
+        }
+
+        const CKeyID keyid{mig.key.GetPubKey().GetID()};
+        // The key record is already in the database. Loading it makes
+        // HaveDilithiumKey true, so ImportDilithiumKeyAsP2MR does not insert
+        // a second copy or replace the ciphertext.
+        bool loaded = false;
+        if (wallet.HasEncryptionKeys()) {
+            loaded = !mig.crypted_secret.empty() &&
+                     desc->LoadCryptedDilithiumKey(keyid, mig.crypted_secret, /*checksum_valid=*/true);
+        } else {
+            loaded = desc->LoadDilithiumKey(mig.key);
+        }
+        if (!loaded) {
+            error = _("Error: Could not migrate Dilithium key");
+            return false;
+        }
+
+        const auto created = ImportDilithiumKeyAsP2MR(wallet, mig.key, /*label=*/"");
+        if (!created) {
+            error = util::ErrorString(created);
+            return false;
+        }
+    }
+    return true;
+}
+
 std::optional<MigrationData> CWallet::GetDescriptorsForLegacy(bilingual_str& error) const
 {
     AssertLockHeld(cs_wallet);
@@ -4405,6 +4722,14 @@ bool CWallet::ApplyMigrationData(MigrationData& data, bilingual_str& error)
             // Setup with a new seed if we don't.
             SetupDescriptorScriptPubKeyMans();
         }
+    }
+
+    // Single-leaf P2MR, the same destination getnewdilithiumaddress created.
+    // An existing tree is reused. A locked wallet never reaches this: migration
+    // already requires the passphrase, and MigrateToDescriptor returns nullopt
+    // while locked.
+    if (!MigrateLegacyDilithiumKeys(*this, data.dilithium_keys, error)) {
+        return false;
     }
 
     // Check if the transactions in the wallet are still ours. Either they belong here, or they belong in the watchonly wallet.

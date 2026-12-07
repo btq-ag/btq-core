@@ -158,10 +158,13 @@ static constexpr uint64_t KNOWN_WALLET_FLAGS =
     |   WALLET_FLAG_DISABLE_PRIVATE_KEYS
     |   WALLET_FLAG_DESCRIPTORS
     |   WALLET_FLAG_EXTERNAL_SIGNER
-    |   WALLET_FLAG_P2MR_METADATA;
+    |   WALLET_FLAG_P2MR_METADATA
+    |   WALLET_FLAG_QUANTUM_ONLY
+    |   WALLET_FLAG_DILITHIUM_ROOT;
 
 static constexpr uint64_t MUTABLE_WALLET_FLAGS =
-        WALLET_FLAG_AVOID_REUSE;
+        WALLET_FLAG_AVOID_REUSE
+    |   WALLET_FLAG_QUANTUM_ONLY;
 
 static const std::map<std::string,WalletFlags> WALLET_FLAG_MAP{
     {"avoid_reuse", WALLET_FLAG_AVOID_REUSE},
@@ -171,7 +174,9 @@ static const std::map<std::string,WalletFlags> WALLET_FLAG_MAP{
     {"disable_private_keys", WALLET_FLAG_DISABLE_PRIVATE_KEYS},
     {"descriptor_wallet", WALLET_FLAG_DESCRIPTORS},
     {"external_signer", WALLET_FLAG_EXTERNAL_SIGNER},
-    {"p2mr_metadata", WALLET_FLAG_P2MR_METADATA}
+    {"p2mr_metadata", WALLET_FLAG_P2MR_METADATA},
+    {"quantum_only", WALLET_FLAG_QUANTUM_ONLY},
+    {"dilithium_root", WALLET_FLAG_DILITHIUM_ROOT}
 };
 
 /** A wrapper to reserve an address from a wallet
@@ -300,7 +305,6 @@ struct CRecipient
 };
 
 class WalletRescanReserver; //forward declarations for ScanForWalletTransactions/RescanFromTime
-class DilithiumRescanTestAccess;
 /**
  * A CWallet maintains a set of transactions and balances, and provides the ability to create new transactions.
  */
@@ -308,6 +312,15 @@ class CWallet final : public WalletStorage, public interfaces::Chain::Notificati
 {
 private:
     CKeyingMaterial vMasterKey GUARDED_BY(cs_wallet);
+
+    //! Independent 32-byte post-quantum wallet root secret (issue #354).
+    //! Never derived from or keyed by any secp256k1 key.
+    uint256 m_dilithium_root_id GUARDED_BY(cs_wallet);
+    CKeyingMaterial m_dilithium_root GUARDED_BY(cs_wallet);
+    std::vector<unsigned char> m_crypted_dilithium_root GUARDED_BY(cs_wallet);
+
+    bool EncryptDilithiumRoot(const CKeyingMaterial& master_key, WalletBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool CheckDilithiumRootDecryptionKey(const CKeyingMaterial& master_key) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     bool Unlock(const CKeyingMaterial& vMasterKeyIn, bool accept_no_keys = false);
 
@@ -319,7 +332,6 @@ private:
     std::atomic<double> m_scanning_progress{0};
     friend class WalletRescanReserver;
     friend class ReserveDestination;
-    friend class DilithiumRescanTestAccess;
 
     //! the current wallet version: clients below this version are not able to load the wallet
     int nWalletVersion GUARDED_BY(cs_wallet){FEATURE_BASE};
@@ -509,6 +521,11 @@ public:
     /** P2MR tree metadata (JSON), kept out of the address book so
      *  GetAddressReceiveRequests never returns it (Quarks F2.17). */
     std::map<CTxDestination, std::map<std::string, std::string>> m_p2mr_metadata GUARDED_BY(cs_wallet);
+
+    /** Bumped on every P2MR metadata set or erase. Long-running consumers
+     *  (the fast rescan filter) use this to detect changes; comparing map
+     *  sizes misses an erase followed by an add. */
+    uint64_t m_p2mr_metadata_revision GUARDED_BY(cs_wallet){0};
     const CAddressBookData* FindAddressBookEntry(const CTxDestination&, bool allow_change = false) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     /** Set of Coins owned by this wallet that we won't try to spend from. A
@@ -828,6 +845,9 @@ public:
     bool SetP2MRMetadata(WalletBatch& batch, const CTxDestination& dest, const std::string& id, const std::string& value) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     bool EraseP2MRMetadata(WalletBatch& batch, const CTxDestination& dest, const std::string& id) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     bool GetP2MRMetadata(const CTxDestination& dest, const std::string& id, std::string& value) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! All P2MR metadata rows (id -> JSON) for one destination, or nullptr.
+    //! Cheaper than ListP2MRMetadata for per-destination lookups.
+    const std::map<std::string, std::string>* GetP2MRMetadataForDest(const CTxDestination& dest) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     std::vector<std::tuple<CTxDestination, std::string, std::string>> ListP2MRMetadata() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     /** P2MR metadata stored under one destination. A map lookup, not an address book scan. */
     std::vector<std::tuple<CTxDestination, std::string, std::string>> ListP2MRMetadata(const CTxDestination& dest) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
@@ -969,12 +989,6 @@ public:
     //! Get the ScriptPubKeyMan for the given OutputType and internal/external chain.
     ScriptPubKeyMan* GetScriptPubKeyMan(const OutputType& type, bool internal) const;
 
-    /** Dilithium pubkeyhash and single-leaf P2MR scripts the fast rescan filter
-     *  has not inserted yet. filled_end is the first index not yet returned,
-     *  keyed by LEGACY descriptor id. A locked wallet or a missing descriptor
-     *  key leaves that manager's cursor alone and adds nothing. */
-    std::vector<CScript> FetchDilithiumRescanScripts(std::map<uint256, int32_t>& filled_end) const;
-
     //! Get all the ScriptPubKeyMans for a script
     std::set<ScriptPubKeyMan*> GetScriptPubKeyMans(const CScript& script) const;
     //! Get the ScriptPubKeyMan by id
@@ -994,7 +1008,6 @@ public:
     //! Make a LegacyScriptPubKeyMan and set it for all types, internal, and external.
     void SetupLegacyScriptPubKeyMan();
 
-    RecursiveMutex& GetWalletMutex() const override LOCK_RETURNED(cs_wallet) { return cs_wallet; }
     bool WithEncryptionKey(std::function<bool (const CKeyingMaterial&)> cb) const override;
     bool HasEncryptionKeys() const override;
     bool HaveDilithiumKeyAnywhere(const CKeyID& keyid) const override;
@@ -1047,6 +1060,26 @@ public:
     //! Create new DescriptorScriptPubKeyMans and add them to the wallet
     void SetupDescriptorScriptPubKeyMans(const CExtKey& master_key) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     void SetupDescriptorScriptPubKeyMans() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Independent post-quantum root secret for descriptor-wallet Dilithium derivation (issue #354).
+    bool HasDilithiumRoot() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    uint256 GetDilithiumRootID() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    util::Result<CKeyingMaterial> GetDilithiumRoot() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool SetupDilithiumRoot() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    /** Store a 32-byte independent Dilithium root secret. Returns true if an
+     *  existing distinct root was replaced, false if newly set or identical. */
+    util::Result<bool> SetDilithiumRoot(Span<const unsigned char> root, bool replace = false) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool LoadDilithiumRoot(const uint256& root_id, const CKeyingMaterial& root) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool LoadCryptedDilithiumRoot(const uint256& root_id, const std::vector<unsigned char>& crypted_root) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    /** Derive a Dilithium key from the wallet's independent PQ root along
+     *  hardened path m/360'/<coin>'/0'/<branch>'/<index>'. */
+    util::Result<CDilithiumKey> DeriveDilithiumKeyFromRoot(bool internal, int32_t index) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! Return the active descriptor manager to store/derive Dilithium keys on.
+    DescriptorScriptPubKeyMan* GetDilithiumDescriptorManager(bool internal) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! Return whether spk_man is registered as an active internal manager without taking cs_desc_man.
+    bool IsInternalDescriptorManager(const DescriptorScriptPubKeyMan* spk_man) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! Return whether this wallet can mint P2MR change destinations automatically.
+    bool CanDeriveDilithiumChange() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     //! Return the DescriptorScriptPubKeyMan for a WalletDescriptor if it is already in the wallet
     DescriptorScriptPubKeyMan* GetDescriptorScriptPubKeyMan(const WalletDescriptor& desc) const;

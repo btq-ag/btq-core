@@ -55,6 +55,58 @@ class WalletDilithiumSendTest(BTQTestFramework):
             dilithium_address,
             sig,
         )
+        # F2.1: with an explicit pubkey, verification needs neither the private
+        # key nor the signer's wallet metadata.
+        created = repro.getnewdilithiumaddress()
+        pubkey_hex = repro.getdilithiumpubkey(created["p2mr_id"])["pubkeys"][0]["pubkey"]
+        pk_sig = repro.signmessagewithdilithium(created["address"], msg)
+        assert funding.verifymessagewithdilithium(created["address"], pk_sig, msg, pubkey_hex)
+        assert not funding.verifymessagewithdilithium(created["address"], pk_sig, msg + "!", pubkey_hex)
+        # A pubkey that does not belong to the address is rejected, not verified.
+        other = repro.getnewdilithiumaddress()
+        other_pubkey = repro.getdilithiumpubkey(other["p2mr_id"])["pubkeys"][0]["pubkey"]
+        assert_raises_rpc_error(
+            -5,
+            "Dilithium public key does not match the address",
+            funding.verifymessagewithdilithium,
+            created["address"],
+            pk_sig,
+            msg,
+            other_pubkey,
+        )
+        # repro tracks created, so this is the key-id compare. funding above
+        # does not, and rebuilds the canonical single-leaf script instead.
+        assert_raises_rpc_error(
+            -5,
+            "Dilithium public key does not match the address",
+            repro.verifymessagewithdilithium,
+            created["address"],
+            pk_sig,
+            msg,
+            other_pubkey,
+        )
+        assert repro.verifymessagewithdilithium(created["address"], pk_sig, msg, pubkey_hex)
+        assert_raises_rpc_error(
+            -5,
+            "Dilithium pubkey must be a hex string",
+            funding.verifymessagewithdilithium,
+            created["address"],
+            pk_sig,
+            msg,
+            "zz",
+        )
+        assert_raises_rpc_error(
+            -5,
+            "Invalid Dilithium public key",
+            funding.verifymessagewithdilithium,
+            created["address"],
+            pk_sig,
+            msg,
+            "aa",
+        )
+
+        # pubkey_hex and pk_sig were taken before encryption so the locked
+        # wallet can verify without unlocking.
         repro.encryptwallet("pass")
         assert_raises_rpc_error(
             -13,
@@ -63,6 +115,8 @@ class WalletDilithiumSendTest(BTQTestFramework):
             dilithium_address,
             msg,
         )
+        assert repro.verifymessagewithdilithium(created["address"], pk_sig, msg, pubkey_hex)
+        assert not repro.verifymessagewithdilithium(created["address"], pk_sig, msg + "!", pubkey_hex)
         repro.walletpassphrase("pass", 100000)
         sig = repro.signmessagewithdilithium(dilithium_address, msg)
         assert repro.verifydilithiumsignature(msg, dilithium_address, sig)
@@ -185,6 +239,150 @@ class WalletDilithiumSendTest(BTQTestFramework):
         assert spend_txid in node.getrawmempool()
         self.generate(node, 1)
         assert_equal(seq.gettransaction(spend_txid)["confirmations"], 1)
+
+        # F2.4: change follows the inputs. A preselected P2MR input paying a
+        # classical recipient must return its change to a P2MR script.
+        self.log.info("P2MR inputs force P2MR change")
+        change_addr = self.dilithium_address(repro)
+        funding.sendtoaddress(change_addr, Decimal("5"))
+        self.generate(node, 1)
+        p2mr_utxo = next(u for u in repro.listunspent() if u["address"] == change_addr)
+        raw = repro.createrawtransaction(
+            [{"txid": p2mr_utxo["txid"], "vout": p2mr_utxo["vout"]}],
+            [{repro.getnewaddress(): Decimal("0.5")}],
+        )
+        funded = repro.fundrawtransaction(raw, {"add_inputs": False})
+        decoded = repro.decoderawtransaction(funded["hex"])
+        change_out = decoded["vout"][funded["changepos"]]
+        assert_equal(change_out["scriptPubKey"]["type"], "witness_v2_p2mr")
+        # An explicit changetype still wins.
+        funded = repro.fundrawtransaction(raw, {"add_inputs": False, "change_type": "bech32m"})
+        decoded = repro.decoderawtransaction(funded["hex"])
+        change_out = decoded["vout"][funded["changepos"]]
+        assert_equal(change_out["scriptPubKey"]["type"], "witness_v1_taproot")
+
+        # Automatically selected P2MR inputs force P2MR change too. The seq
+        # wallet holds only P2MR coins, so sendtoaddress must auto-select one.
+        auto_txid = seq.sendtoaddress(repro.getnewaddress(), Decimal("0.1"))
+        auto_decoded = node.getrawtransaction(auto_txid, True)
+        auto_types = [v["scriptPubKey"]["type"] for v in auto_decoded["vout"]]
+        assert_equal(sorted(auto_types), ["witness_v0_keyhash", "witness_v2_p2mr"])
+        self.generate(node, 1)
+
+        # F2.4: a quantum_only wallet refuses to mint ECDSA destinations.
+        self.log.info("quantum_only wallets refuse ECDSA addresses")
+        node.createwallet(wallet_name="quantum", descriptors=True)
+        quantum = node.get_wallet_rpc("quantum")
+        assert_equal(quantum.setwalletflag("quantum_only")["flag_state"], True)
+        assert_raises_rpc_error(-12, "quantum-only", quantum.getnewaddress)
+        assert_raises_rpc_error(-12, "quantum-only", quantum.getrawchangeaddress)
+        assert quantum.getnewdilithiumaddress()["address"]
+        assert quantum.getnewaddress(address_type="p2mr")
+        # Unsetting the flag restores classical minting.
+        quantum.setwalletflag("quantum_only", False)
+        assert quantum.getnewaddress()
+
+        # F2.10: a PSBT paying a tracked P2MR destination carries the script
+        # tree and merkle root on the output, so the receiving side can store
+        # the spend metadata.
+        self.log.info("PSBT outputs carry the P2MR tree for tracked destinations")
+        p2mr_dest = self.dilithium_address(repro)
+        res = repro.walletcreatefundedpsbt([], [{p2mr_dest: Decimal("0.2")}])
+        decoded = repro.decodepsbt(res["psbt"])
+        idx = next(
+            i for i, v in enumerate(decoded["tx"]["vout"])
+            if v["scriptPubKey"].get("address") == p2mr_dest
+        )
+        out = decoded["outputs"][idx]
+        assert_equal(len(out["p2mr_tree"]), 1)
+        # The merkle root is the witness v2 program: scriptPubKey = OP_2 PUSH32 <root>.
+        spk_hex = decoded["tx"]["vout"][idx]["scriptPubKey"]["hex"]
+        assert_equal(out["p2mr_merkle_root"], spk_hex[4:])
+        # The PSBT still round-trips through a joinpsbts-style re-encode.
+        assert_equal(repro.decodepsbt(repro.walletprocesspsbt(res["psbt"], False)["psbt"])["outputs"][idx]["p2mr_tree"], out["p2mr_tree"])
+
+# F2.2: the opt-in hybrid leaf needs a Dilithium signature AND a
+        # schnorr signature. A wallet holding both keys can spend it alone;
+        # a wallet holding only the Dilithium half cannot complete the input.
+        self.log.info("Hybrid Dilithium+schnorr P2MR leaf spends only with both signatures")
+        own_xonly = repro.getaddressinfo(repro.getnewaddress(address_type="bech32"))["pubkey"][2:]
+        hybrid = repro.getnewhybridp2mraddress(own_xonly)
+        funding.sendtoaddress(hybrid["address"], 1)
+        self.generate(node, 1)
+        hybrid_utxo = next(u for u in repro.listunspent() if u["address"] == hybrid["address"])
+        assert hybrid_utxo["spendable"]
+        res = repro.walletcreatefundedpsbt(
+            [{"txid": hybrid_utxo["txid"], "vout": hybrid_utxo["vout"]}],
+            [{funding.getnewaddress(): Decimal("0.5")}],
+            0,
+            {"add_inputs": False},
+        )
+        signed = repro.walletprocesspsbt(res["psbt"])
+        assert signed["complete"]
+        spend_txid = repro.sendrawtransaction(repro.finalizepsbt(signed["psbt"])["hex"])
+        self.generate(node, 1)
+        assert_equal(repro.gettransaction(spend_txid)["confirmations"], 1)
+
+        # Schnorr key held by another wallet: this wallet signs only the
+        # Dilithium half and the input stays incomplete.
+        foreign_xonly = funding.getaddressinfo(funding.getnewaddress(address_type="bech32"))["pubkey"][2:]
+        hybrid2 = repro.getnewhybridp2mraddress(foreign_xonly)
+        funding.sendtoaddress(hybrid2["address"], 1)
+        self.generate(node, 1)
+        hybrid2_utxo = next(
+            u for u in repro.listunspent(1, 9999999, [], True)
+            if u["address"] == hybrid2["address"]
+        )
+        unsigned = node.createpsbt(
+            [{"txid": hybrid2_utxo["txid"], "vout": hybrid2_utxo["vout"]}],
+            [{funding.getnewaddress(): Decimal("0.9")}],
+        )
+        half_signed = repro.walletprocesspsbt(unsigned)
+        assert not half_signed["complete"]
+        # The Dilithium half alone must not read as finalizable.
+        hybrid2_status = node.decodepsbt(half_signed["psbt"])["inputs"][0]["p2mr_dilithium"]
+        assert_equal(hybrid2_status["policy"], "dilithium_schnorr_hybrid")
+        assert_equal(hybrid2_status["status"], "partially_signed")
+        # The schnorr cosigner has no record of the tree. The PSBT carries
+        # the leaf and control block, so its key is all it needs to finish.
+        done = funding.walletprocesspsbt(half_signed["psbt"])
+        assert done["complete"]
+        # createpsbt left a 0.1 coin fee, so bypass the maxfeerate sanity cap.
+        cosigned_txid = node.sendrawtransaction(funding.finalizepsbt(done["psbt"])["hex"], 0)
+        self.generate(node, 1)
+        assert_equal(repro.gettransaction(cosigned_txid)["confirmations"], 1)
+
+        # Opposite order: an updater fills the P2MR fields without signing,
+        # the schnorr cosigner signs first, the Dilithium wallet finishes.
+        hybrid3 = repro.getnewhybridp2mraddress(foreign_xonly)
+        funding.sendtoaddress(hybrid3["address"], 1)
+        self.generate(node, 1)
+        hybrid3_utxo = next(
+            u for u in repro.listunspent(1, 9999999, [], True)
+            if u["address"] == hybrid3["address"]
+        )
+        unsigned3 = node.createpsbt(
+            [{"txid": hybrid3_utxo["txid"], "vout": hybrid3_utxo["vout"]}],
+            [{funding.getnewaddress(): Decimal("0.9")}],
+        )
+        filled = repro.walletprocesspsbt(unsigned3, False)
+        schnorr_first = funding.walletprocesspsbt(filled["psbt"])
+        assert not schnorr_first["complete"]
+        # A schnorr-only signature still pins the leaf and reads as partial.
+        status3 = node.decodepsbt(schnorr_first["psbt"])["inputs"][0]["p2mr_dilithium"]
+        assert_equal(status3["status"], "partially_signed")
+        both = repro.walletprocesspsbt(schnorr_first["psbt"])
+        assert both["complete"]
+        txid3 = node.sendrawtransaction(repro.finalizepsbt(both["psbt"])["hex"], 0)
+        self.generate(node, 1)
+        assert_equal(repro.gettransaction(txid3)["confirmations"], 1)
+
+        # The hybrid leaf needs the schnorr key to spend, so a Dilithium-only
+        # message signature would overstate ownership; signing must refuse.
+        assert_raises_rpc_error(
+            -5, "not a Dilithium key address",
+            repro.signmessagewithdilithium, hybrid3["address"], "hello",
+        )
 
         # After a reload every Dilithium key record lands in an arbitrary
         # manager, so generation must check the whole wallet before storing:

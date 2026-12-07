@@ -6,6 +6,7 @@
 #include <wallet/walletdb.h>
 
 #include <common/system.h>
+#include <crypto/dilithium_wrapper.h>
 #include <key_io.h>
 #include <protocol.h>
 #include <script/script.h>
@@ -68,6 +69,8 @@ const std::string DILITHIUM_KEY{"dilithiumkey"};
 const std::string DILITHIUM_CRYPTED_KEY{"dilithiumckey"};
 const std::string DILITHIUM_KEYMETA{"dilithiumkeymeta"};
 const std::string DILITHIUM_DESC_INDEX{"dilithiumdescindex"};
+const std::string DILITHIUM_ROOT{"dilithiumroot"};
+const std::string DILITHIUM_CRYPTED_ROOT{"dilithiumcroot"};
 
 const std::unordered_set<std::string> LEGACY_TYPES{CRYPTED_KEY, CSCRIPT, DEFAULTKEY, HDCHAIN, KEYMETA, KEY, OLD_KEY, POOL, WATCHMETA, WATCHS};
 } // namespace DBKeys
@@ -159,14 +162,21 @@ bool WalletBatch::WriteMasterKey(unsigned int nID, const CMasterKey& kMasterKey)
     return WriteIC(std::make_pair(DBKeys::MASTER_KEY, nID), kMasterKey, true);
 }
 
-// Dilithium keys are stored by CKeyID. Wallet load still reads these records.
+// Dilithium key storage. Records are keyed by CKeyID only; the old CPubKey
+// overloads (WriteDilithiumKey, WriteDilithiumKeyRaw, WriteCryptedDilithiumKey)
+// stored under a dummy CPubKey and could erase a different key's record on
+// re-encryption (Quarks F2.11).
 bool WalletBatch::WriteDilithiumKeyByID(const CKeyID& keyID, const CPrivKey& vchPrivKey, const CKeyMetadata& keyMeta)
 {
     // Create a unique key for this Dilithium key using the key ID
     const auto key = std::make_pair(DBKeys::DILITHIUM_KEY, keyID);
     
-    // Store the key metadata separately
-    if (!WriteIC(std::make_pair(DBKeys::DILITHIUM_KEYMETA, keyID), keyMeta, false)) {
+    // Store the key metadata separately. Overwrite like the crypted path
+    // does: a crash between this write and the key write below would
+    // otherwise leave a keymeta row that blocks recoverdilithiumkeys from
+    // ever re-adding this key. Re-deriving an index reproduces identical
+    // metadata, so overwriting loses nothing.
+    if (!WriteIC(std::make_pair(DBKeys::DILITHIUM_KEYMETA, keyID), keyMeta, true)) {
         return false;
     }
 
@@ -206,6 +216,29 @@ bool WalletBatch::WriteCryptedDilithiumKeyByID(const CKeyID& keyID, const std::v
     return true;
 }
 
+bool WalletBatch::WriteDilithiumRoot(const uint256& root_id, const CPrivKey& root)
+{
+    const uint256 checksum = Hash(root);
+    if (!WriteIC(DBKeys::DILITHIUM_ROOT, std::make_pair(root_id, std::make_pair(root, checksum)), /*fOverwrite=*/true)) {
+        return false;
+    }
+    if (!EraseIC(DBKeys::DILITHIUM_CRYPTED_ROOT)) {
+        return false;
+    }
+    return true;
+}
+
+bool WalletBatch::WriteCryptedDilithiumRoot(const uint256& root_id, const std::vector<unsigned char>& crypted_root)
+{
+    const uint256 checksum = Hash(crypted_root);
+    if (!WriteIC(DBKeys::DILITHIUM_CRYPTED_ROOT, std::make_pair(root_id, std::make_pair(crypted_root, checksum)), /*fOverwrite=*/true)) {
+        return false;
+    }
+    if (!EraseIC(DBKeys::DILITHIUM_ROOT)) {
+        return false;
+    }
+    return true;
+}
 
 
 bool WalletBatch::WriteCScript(const uint160& hash, const CScript& redeemScript)
@@ -520,10 +553,22 @@ bool LoadDilithiumKey(CWallet* pwallet, DataStream& ssKey, DataStream& ssValue, 
         CPrivKey vchDilithiumKey;
         ssValue >> vchDilithiumKey;
 
-        // WriteDilithiumKeyByID always appends Hash(keyID || key). A short
-        // read throws into the catch below. A null hash is compared, not skipped.
-        uint256 checksum;
-        ssValue >> checksum;
+        // WriteDilithiumKeyByID appends Hash(keyID || secret). Verify it
+        // when present, like the encrypted path does. Records written
+        // before the hash existed have nothing after the secret; keep
+        // loading those.
+        if (!ssValue.eof()) {
+            uint256 checksum;
+            ssValue >> checksum;
+            CPrivKey vchKey;
+            vchKey.reserve(keyID.size() + vchDilithiumKey.size());
+            vchKey.insert(vchKey.end(), keyID.begin(), keyID.end());
+            vchKey.insert(vchKey.end(), vchDilithiumKey.begin(), vchDilithiumKey.end());
+            if (Hash(vchKey) != checksum) {
+                strErr = "Error reading wallet database: Dilithium key corrupt";
+                return false;
+            }
+        }
         
         // Create CDilithiumKey from the stored data
         CDilithiumKey dilithiumKey;
@@ -531,11 +576,6 @@ bool LoadDilithiumKey(CWallet* pwallet, DataStream& ssKey, DataStream& ssValue, 
         size_t expected_size = DilithiumConstants::SECRET_KEY_SIZE + DilithiumConstants::PUBLIC_KEY_SIZE;
         if (vchDilithiumKey.size() != expected_size) {
             strErr = strprintf("Error reading wallet database: Invalid Dilithium key size, expected %zu, got %zu", expected_size, vchDilithiumKey.size());
-            return false;
-        }
-
-        if (Hash(keyID, vchDilithiumKey) != checksum) {
-            strErr = strprintf("Error reading wallet database: Dilithium key %s checksum mismatch", keyID.GetHex());
             return false;
         }
         
@@ -548,14 +588,16 @@ bool LoadDilithiumKey(CWallet* pwallet, DataStream& ssKey, DataStream& ssValue, 
             return false;
         }
 
-        // Every writer files a key under exactly its own id, and encrypting the
-        // wallet erases the plaintext record by that key. A key filed under
-        // anything else would survive encryption on disk in the clear.
-        if (!ssKey.empty() || CKeyID{dilithiumKey.GetPubKey().GetID()} != keyID) {
-            strErr = strprintf("Error reading wallet database: Dilithium key %s stored under another record key", keyID.GetHex());
+        // Set only checks that the secret is a real key. With no checksum,
+        // the legacy manager would then store it under the derived id and
+        // ignore the id in the record. A valid secret filed under a
+        // different key id must not load. Records whose secret really
+        // belongs to the stored id still do.
+        if (CKeyID(dilithiumKey.GetPubKey().GetID()) != keyID) {
+            strErr = "Error reading wallet database: Dilithium key does not match key id";
             return false;
         }
-        
+
         // A descriptor wallet has its managers built before records load, so
         // searching them is safe. A legacy wallet creates its manager on demand, and
         // an imported Dilithium key can be the first record to need one, so ask for
@@ -1467,6 +1509,78 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
             return LoadCryptedDilithiumKey(pwallet, key, value, err) ? DBErrors::LOAD_OK : DBErrors::CORRUPT;
         });
         result = std::max(result, dilithium_ckey_res.m_result);
+
+        // Load independent post-quantum wallet root secret (issue #354).
+        bool loaded_plain_root{false};
+        LoadResult dilithium_root_res = LoadRecords(pwallet, *m_batch, DBKeys::DILITHIUM_ROOT,
+            [&loaded_plain_root] (CWallet* pwallet, DataStream& key, CDataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
+            if (loaded_plain_root || !key.empty()) {
+                err = "Error reading wallet database: duplicate or malformed Dilithium root record";
+                return DBErrors::CORRUPT;
+            }
+            if (!pwallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS) || pwallet->HasEncryptionKeys()) {
+                err = "Error reading wallet database: plaintext Dilithium root unexpected for this wallet";
+                return DBErrors::CORRUPT;
+            }
+            uint256 root_id;
+            CKeyingMaterial root;
+            uint256 checksum;
+            try {
+                value >> root_id;
+                value >> root;
+                value >> checksum;
+            } catch (const std::exception& e) {
+                err = e.what();
+                return DBErrors::CORRUPT;
+            }
+            if (!value.empty() || root.size() != BTQ_DILITHIUM_SEED_SIZE || Hash(root) != checksum ||
+                root_id.IsNull() || ComputeDilithiumRootID(root) != root_id) {
+                err = "Error reading wallet database: Dilithium root record corrupt";
+                return DBErrors::CORRUPT;
+            }
+            if (!pwallet->LoadDilithiumRoot(root_id, root)) {
+                err = "Error reading wallet database: failed to load Dilithium root";
+                return DBErrors::CORRUPT;
+            }
+            loaded_plain_root = true;
+            return DBErrors::LOAD_OK;
+        });
+        result = std::max(result, dilithium_root_res.m_result);
+
+        bool loaded_crypted_root{false};
+        LoadResult dilithium_croot_res = LoadRecords(pwallet, *m_batch, DBKeys::DILITHIUM_CRYPTED_ROOT,
+            [&loaded_plain_root, &loaded_crypted_root] (CWallet* pwallet, DataStream& key, CDataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
+            if (loaded_plain_root || loaded_crypted_root || !key.empty()) {
+                err = "Error reading wallet database: duplicate or conflicting encrypted Dilithium root record";
+                return DBErrors::CORRUPT;
+            }
+            if (!pwallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS) || !pwallet->HasEncryptionKeys()) {
+                err = "Error reading wallet database: encrypted Dilithium root unexpected for this wallet";
+                return DBErrors::CORRUPT;
+            }
+            uint256 root_id;
+            std::vector<unsigned char> crypted_root;
+            uint256 checksum;
+            try {
+                value >> root_id;
+                value >> crypted_root;
+                value >> checksum;
+            } catch (const std::exception& e) {
+                err = e.what();
+                return DBErrors::CORRUPT;
+            }
+            if (!value.empty() || root_id.IsNull() || crypted_root.empty() || Hash(crypted_root) != checksum) {
+                err = "Error reading wallet database: encrypted Dilithium root record corrupt";
+                return DBErrors::CORRUPT;
+            }
+            if (!pwallet->LoadCryptedDilithiumRoot(root_id, crypted_root)) {
+                err = "Error reading wallet database: failed to load encrypted Dilithium root";
+                return DBErrors::CORRUPT;
+            }
+            loaded_crypted_root = true;
+            return DBErrors::LOAD_OK;
+        });
+        result = std::max(result, dilithium_croot_res.m_result);
     } catch (...) {
         // Exceptions that can be ignored or treated as non-critical are handled by the individual loading functions.
         // Any uncaught exceptions will be caught here and treated as critical.

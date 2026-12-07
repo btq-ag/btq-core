@@ -1,8 +1,10 @@
 # Launch parameters
 
-This branch is the mainnet line. `master` still builds the testnet that is running today. Do not start a public node from this branch until that is a deliberate launch.
+This branch is the **Dilithium5 (ML-DSA-87)** mainnet line, reconciled from `master` (`9b35482`). `master` still builds the Dilithium5 testnet (`v0.6.0-testnet`) that is running today. Do not start a public node from this branch until that is a deliberate launch.
 
 Both blocks use bits `0x1e0377ae`, version 1, one output of 5 BTQ, and the standard unspendable genesis pubkey. `nMinimumChainWork` is one genesis proof, `0x49d414`, on mainnet and on this testnet. The bits match, so the proof matches. Testnet assumevalid stays unset until that chain has depth.
+
+Signature scheme is **Dilithium5 / ML-DSA-87** (`DILITHIUM_MODE 5`, 2592-byte pubkey, 4627-byte signature). `dilithium_limits` activates at height 1 on both chains (`MAX_BLOCK_SIGOPS_COST_DILITHIUM_LIMITS = 160000`, `VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED = 2829`, P2MR leaves omitted from block sigops, 64-bit sigop scaling).
 
 Subsidy in `GetBlockSubsidy` is 5 BTQ, halved every 2,100,000 blocks. The nominal cap before the halving shift drops sats is 21,000,000 BTQ. The whitepaper check is still open.
 
