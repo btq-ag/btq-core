@@ -897,9 +897,14 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         Lock();
         Unlock(strWalletPassphrase);
 
-        // If we are using descriptors, make new descriptors with a new seed
+        // If we are using descriptors, make new descriptors with a new seed.
+        // Only rotate/create an independent Dilithium root when the wallet
+        // already uses one, so encrypting a pre-fix wallet does not stamp
+        // mandatory WALLET_FLAG_DILITHIUM_ROOT and break rollback to older
+        // releases.
         if (IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS) && !IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET)) {
-            SetupDescriptorScriptPubKeyMans();
+            const bool had_dilithium_root = HasDilithiumRoot() || IsWalletFlagSet(WALLET_FLAG_DILITHIUM_ROOT);
+            SetupDescriptorScriptPubKeyMans(/*setup_dilithium_root=*/had_dilithium_root);
         } else if (auto spk_man = GetLegacyScriptPubKeyMan()) {
             // if we are using HD, replace the HD seed with a new one
             if (spk_man->IsHDEnabled()) {
@@ -4011,7 +4016,7 @@ void CWallet::LoadDescriptorScriptPubKeyMan(uint256 id, WalletDescriptor& desc)
     }
 }
 
-void CWallet::SetupDescriptorScriptPubKeyMans(const CExtKey& master_key)
+void CWallet::SetupDescriptorScriptPubKeyMans(const CExtKey& master_key, bool setup_dilithium_root)
 {
     AssertLockHeld(cs_wallet);
 
@@ -4042,7 +4047,7 @@ void CWallet::SetupDescriptorScriptPubKeyMans(const CExtKey& master_key)
         }
     }
 
-    if (!IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+    if (setup_dilithium_root && !IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
         if (!SetupDilithiumRoot()) {
             throw std::runtime_error(std::string(__func__) + ": Could not setup independent Dilithium root secret");
         }
@@ -4344,7 +4349,7 @@ bool CWallet::CanDeriveDilithiumChange() const
     return HasDilithiumRoot() && GetDilithiumDescriptorManager(/*internal=*/true) != nullptr;
 }
 
-void CWallet::SetupDescriptorScriptPubKeyMans()
+void CWallet::SetupDescriptorScriptPubKeyMans(bool setup_dilithium_root)
 {
     AssertLockHeld(cs_wallet);
 
@@ -4359,7 +4364,7 @@ void CWallet::SetupDescriptorScriptPubKeyMans()
         CExtKey master_key;
         master_key.SetSeed(seed_key);
 
-        SetupDescriptorScriptPubKeyMans(master_key);
+        SetupDescriptorScriptPubKeyMans(master_key, setup_dilithium_root);
     } else {
         ExternalSigner signer = ExternalSignerScriptPubKeyMan::GetExternalSigner();
 
