@@ -180,16 +180,18 @@ BOOST_AUTO_TEST_CASE(script_flag_exceptions_cannot_clear_dilithium_p2mr)
         BOOST_CHECK(flags & SCRIPT_VERIFY_P2MR);
         BOOST_CHECK(!(flags & SCRIPT_VERIFY_DILITHIUM));
         BOOST_CHECK(!(flags & SCRIPT_VERIFY_DILITHIUM_P2MR_ONLY));
+        BOOST_CHECK(!(flags & SCRIPT_VERIFY_DILITHIUM_LIMITS));
         BOOST_CHECK(flags & SCRIPT_VERIFY_P2SH); // from exception payload
     }
 
-    // After both activation heights, all three bits must be forced back on.
+    // After activation heights, all Dilithium/P2MR bits must be forced back on.
     index.nHeight = 1;
     {
         const unsigned flags = GetBlockScriptFlags(index, chainman);
         BOOST_CHECK(flags & SCRIPT_VERIFY_P2MR);
         BOOST_CHECK(flags & SCRIPT_VERIFY_DILITHIUM);
         BOOST_CHECK(flags & SCRIPT_VERIFY_DILITHIUM_P2MR_ONLY);
+        BOOST_CHECK(flags & SCRIPT_VERIFY_DILITHIUM_LIMITS);
     }
 
     // Cleanup so later tests see the stock empty map.

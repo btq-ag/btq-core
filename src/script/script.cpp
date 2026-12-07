@@ -8,6 +8,9 @@
 #include <hash.h>
 #include <util/strencodings.h>
 
+#include <algorithm>
+#include <cstdint>
+#include <limits>
 #include <string>
 
 CScriptID::CScriptID(const CScript& in) : BaseHash(Hash160(in)) {}
@@ -151,6 +154,7 @@ std::string GetOpName(opcodetype opcode)
     case OP_CHECKSIGDILITHIUMVERIFY: return "OP_CHECKSIGDILITHIUMVERIFY";
     case OP_CHECKMULTISIGDILITHIUM : return "OP_CHECKMULTISIGDILITHIUM";
     case OP_CHECKMULTISIGDILITHIUMVERIFY: return "OP_CHECKMULTISIGDILITHIUMVERIFY";
+    // Reserved byte. Kept so disassembly does not rename 0xbf.
     case OP_DILITHIUM_PUBKEY       : return "OP_DILITHIUM_PUBKEY";
 
     case OP_INVALIDOPCODE          : return "OP_INVALIDOPCODE";
@@ -160,9 +164,9 @@ std::string GetOpName(opcodetype opcode)
     }
 }
 
-unsigned int CScript::GetSigOpCount(bool fAccurate, bool count_checksigadd) const
+unsigned int CScript::GetSigOpCount(bool fAccurate, bool saturate, bool count_checksigadd) const
 {
-    unsigned int n = 0;
+    uint64_t n = 0;
     const_iterator pc = begin();
     opcodetype lastOpcode = OP_INVALIDOPCODE;
     while (pc < end())
@@ -186,11 +190,12 @@ unsigned int CScript::GetSigOpCount(bool fAccurate, bool count_checksigadd) cons
         {
             unsigned int keys = (fAccurate && lastOpcode >= OP_1 && lastOpcode <= OP_16)
                 ? DecodeOP_N(lastOpcode) : MAX_PUBKEYS_PER_MULTISIG;
-            n += keys * DILITHIUM_SIGOP_COST;
+            n += uint64_t{keys} * DILITHIUM_SIGOP_COST;
         }
         lastOpcode = opcode;
     }
-    return n;
+    if (saturate) return std::min<uint64_t>(n, std::numeric_limits<unsigned int>::max());
+    return static_cast<unsigned int>(n);
 }
 
 unsigned int CScript::GetSigOpCount(const CScript& scriptSig) const
@@ -353,9 +358,8 @@ bool GetScriptOp(CScriptBase::const_iterator& pc, CScriptBase::const_iterator en
 
 bool IsOpSuccess(const opcodetype& opcode)
 {
-    // BTQ: Exclude Dilithium opcodes (0xbb-0xbf = 187-191) from OP_SUCCESSx range.
-    // Without this exclusion, any tapscript containing a Dilithium opcode would
-    // unconditionally succeed, making it anyone-can-spend.
+    // Dilithium opcodes occupy 0xbb-0xbe. 0xbf is reserved and must stay out of
+    // this range, or a P2MR leaf that contains it would succeed.
     return opcode == 80 || opcode == 98 || (opcode >= 126 && opcode <= 129) ||
            (opcode >= 131 && opcode <= 134) || (opcode >= 137 && opcode <= 138) ||
            (opcode >= 141 && opcode <= 142) || (opcode >= 149 && opcode <= 153) ||

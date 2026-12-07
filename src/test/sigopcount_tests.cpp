@@ -332,20 +332,23 @@ BOOST_AUTO_TEST_CASE(p2mr_witness_v2_sigop_weighting)
     CCoinsView coinsDummy;
     CCoinsViewCache coins(&coinsDummy);
     const uint32_t flags{SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_P2SH};
+    const uint32_t limits_flags{flags | SCRIPT_VERIFY_DILITHIUM_P2MR_ONLY | SCRIPT_VERIFY_DILITHIUM_LIMITS};
     const CScript scriptPubKey = MakeP2MRScriptPubKey();
 
     CDilithiumKey dilithium_key;
     BOOST_REQUIRE(dilithium_key.MakeNewKey());
     const auto dilithium_pubkey = ToByteVector(dilithium_key.GetPubKey());
 
-    // Single-sig Dilithium leaf.
+    // Single-sig Dilithium leaf: pre-dilithium_limits counts, post-dilithium_limits is 0.
     {
         const CScript leaf = CScript() << dilithium_pubkey << OP_CHECKSIGDILITHIUM;
         const CScriptWitness witness = MakeP2MRWitness(leaf, {/*args=*/{std::vector<unsigned char>{0x01}}});
         BuildTxs(spendingTx, coins, creationTx, scriptPubKey, CScript{}, witness);
         BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spendingTx), coins, flags),
                           static_cast<int64_t>(DILITHIUM_SIGOP_COST));
+        BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spendingTx), coins, limits_flags), 0);
         BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spendingTx), coins, flags & ~SCRIPT_VERIFY_WITNESS), 0);
+        BOOST_CHECK_EQUAL(leaf.GetSigOpCount(true), static_cast<unsigned int>(DILITHIUM_SIGOP_COST));
     }
 
     // OP_CHECKSIGDILITHIUMVERIFY counts the same as OP_CHECKSIGDILITHIUM.
@@ -394,19 +397,21 @@ BOOST_AUTO_TEST_CASE(p2mr_witness_v2_sigop_weighting)
         const CScript leaf = CScript() << OP_0 << ToByteVector(ecdsa_key.GetPubKey()) << OP_CHECKSIGADD;
         BOOST_CHECK_EQUAL(leaf.GetSigOpCount(true), 0U);
         BOOST_CHECK_EQUAL(leaf.GetSigOpCount(false), 0U);
-        BOOST_CHECK_EQUAL(leaf.GetSigOpCount(true, /*count_checksigadd=*/true), 1U);
+        BOOST_CHECK_EQUAL(leaf.GetSigOpCount(true, /*saturate=*/false, /*count_checksigadd=*/true), 1U);
 
         BuildTxs(spendingTx, coins, creationTx, scriptPubKey, CScript{}, MakeP2MRWitness(leaf));
         BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spendingTx), coins, flags), 1);
+        BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spendingTx), coins, limits_flags), 0);
         BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spendingTx), coins, flags & ~SCRIPT_VERIFY_WITNESS), 0);
 
         BuildTxs(spendingTx, coins, creationTx, scriptPubKey, CScript{},
                  MakeP2MRWitness(leaf, {/*args=*/{std::vector<unsigned char>{0x01}}}, /*with_annex=*/true));
         BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spendingTx), coins, flags), 1);
+        BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spendingTx), coins, limits_flags), 0);
 
         // 0xba inside a push is data, not an opcode.
         const CScript pushed = CScript() << std::vector<unsigned char>{static_cast<unsigned char>(OP_CHECKSIGADD)};
-        BOOST_CHECK_EQUAL(pushed.GetSigOpCount(true, /*count_checksigadd=*/true), 0U);
+        BOOST_CHECK_EQUAL(pushed.GetSigOpCount(true, /*saturate=*/false, /*count_checksigadd=*/true), 0U);
         BuildTxs(spendingTx, coins, creationTx, scriptPubKey, CScript{}, MakeP2MRWitness(pushed));
         BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spendingTx), coins, flags), 0);
 
@@ -476,6 +481,25 @@ BOOST_AUTO_TEST_CASE(p2mr_witness_v2_sigop_weighting)
         spendingTx.vin[0].prevout.SetNull();
         BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spendingTx), coins, flags), 0);
     }
+}
+
+BOOST_AUTO_TEST_CASE(legacy_sigop_cost_does_not_wrap)
+{
+    // 268436 bare OP_CHECKMULTISIGDILITHIUM count 268436000 legacy sigops;
+    // times WITNESS_SCALE_FACTOR that wraps 2^32 to 8704.
+    CMutableTransaction tx;
+    tx.vin.resize(1);
+    const std::vector<unsigned char> junk(268436, OP_CHECKMULTISIGDILITHIUM);
+    tx.vout.emplace_back(0, CScript(junk.begin(), junk.end()));
+    const CTransaction coinbase{tx};
+    BOOST_REQUIRE(coinbase.IsCoinBase());
+    BOOST_CHECK_EQUAL(GetLegacySigOpCount(coinbase), 268436000U);
+
+    CCoinsView coinsDummy;
+    CCoinsViewCache coins(&coinsDummy);
+    const uint32_t flags{SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_P2SH};
+    BOOST_CHECK_EQUAL(GetTransactionSigOpCost(coinbase, coins, flags), 8704);
+    BOOST_CHECK_EQUAL(GetTransactionSigOpCost(coinbase, coins, flags | SCRIPT_VERIFY_DILITHIUM_LIMITS), int64_t{268436000} * WITNESS_SCALE_FACTOR);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

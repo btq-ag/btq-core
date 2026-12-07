@@ -95,6 +95,9 @@ public:
         consensus.nDilithiumHeight = 1;
         // Mainnet is pre-launch: Dilithium is P2MR-only from genesis.
         consensus.nDilithiumP2MRHeight = 1;
+        // Also pre-launch: the raised sigop limit and Dilithium5 validation
+        // weight apply from the first block that can carry a spend.
+        consensus.nDilithiumLimitsHeight = 1;
         consensus.fPowAllowMinDifficultyBlocks = false;
         consensus.fPowNoRetargeting = false;
         consensus.nRuleChangeActivationThreshold = 18144; // 90% of 20160
@@ -211,6 +214,8 @@ public:
         // CheckInputScripts would Misbehave peers that relay still-consensus-
         // valid legacy Dilithium spends (see policy.h).
         consensus.nDilithiumP2MRHeight = opts.dilithium_p2mr_height.value_or(std::numeric_limits<int>::max());
+        // Keep the running Dilithium5 testnet compatible with existing nodes.
+        consensus.nDilithiumLimitsHeight = std::numeric_limits<int>::max();
         // Testnet min-difficulty rule. Turning this off stalls a public testnet
         // once a block is slower than the target. Mainnet stays off.
         consensus.fPowAllowMinDifficultyBlocks = true;
@@ -354,6 +359,7 @@ public:
         consensus.powLimit = uint256S("00000377ae000000000000000000000000000000000000000000000000000000");
         consensus.nDilithiumHeight = 1;
         consensus.nDilithiumP2MRHeight = 1;
+        consensus.nDilithiumLimitsHeight = 1;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
@@ -429,6 +435,7 @@ public:
         consensus.nLWMAHeight = 300000;
         consensus.nDilithiumHeight = 1;
         consensus.nDilithiumP2MRHeight = 1;
+        consensus.nDilithiumLimitsHeight = 1;
         consensus.fPowAllowMinDifficultyBlocks = true;
         consensus.fPowNoRetargeting = true;
         consensus.nRuleChangeActivationThreshold = 108; // 75% for testchains
@@ -481,6 +488,9 @@ public:
                 break;
             case Consensus::BuriedDeployment::DEPLOYMENT_DILITHIUM_P2MR:
                 consensus.nDilithiumP2MRHeight = int{height};
+                break;
+            case Consensus::BuriedDeployment::DEPLOYMENT_DILITHIUM_LIMITS:
+                consensus.nDilithiumLimitsHeight = int{height};
                 break;
             }
         }

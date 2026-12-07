@@ -367,13 +367,12 @@ class DilithiumSigopsTest(BTQTestFramework):
         privkey.generate()
         xonly_pubkey, _ = compute_xonly_pubkey(privkey.get_bytes())
 
-        # --- 3a-3f: Each Dilithium opcode must be rejected in tapscript ---
+        # --- 3a-3d: Each Dilithium opcode must be rejected in tapscript ---
         reject_cases = [
             ('3a', 'OP_CHECKSIGDILITHIUM',           CScript([OP_TRUE, OP_TRUE, OP_CHECKSIGDILITHIUM]),                               [b'\x01', b'\x01']),
             ('3b', 'OP_CHECKSIGDILITHIUMVERIFY',      CScript([OP_TRUE, OP_TRUE, OP_CHECKSIGDILITHIUMVERIFY, OP_TRUE]),                [b'\x01', b'\x01']),
             ('3c', 'OP_CHECKMULTISIGDILITHIUM',       CScript([OP_0, OP_1, OP_1, OP_CHECKMULTISIGDILITHIUM]),                          [b'', b'\x01']),
             ('3d', 'OP_CHECKMULTISIGDILITHIUMVERIFY',  CScript([OP_0, OP_1, OP_1, OP_CHECKMULTISIGDILITHIUMVERIFY, OP_TRUE]),          [b'', b'\x01']),
-            ('3e', 'OP_DILITHIUM_PUBKEY',             CScript([OP_TRUE, OP_DILITHIUM_PUBKEY]),                                        [b'\x01']),
         ]
 
         for test_id, opcode_name, leaf_script, witness_stack in reject_cases:
@@ -389,6 +388,18 @@ class DilithiumSigopsTest(BTQTestFramework):
             )
             print(info(f"reject-reason: {result.get('reject-reason', '')[:80]}"))
             print(passed(f'{opcode_name} correctly rejected'))
+
+        print(sub_test('3e. reserved 0xbf in tapscript -> MUST REJECT'))
+        result = self._tapscript_spend_test(
+            node, wallet, xonly_pubkey,
+            CScript([OP_TRUE, OP_DILITHIUM_PUBKEY]), [b'\x01'],
+            label='leaf_3e',
+        )
+        assert not result['allowed'], 'reserved 0xbf should be rejected in tapscript!'
+        reason = result.get('reject-reason', '')
+        assert 'not understood' in reason.lower(), f'reserved 0xbf: expected bad opcode, got {result!r}'
+        print(info(f"reject-reason: {reason[:80]}"))
+        print(passed('reserved 0xbf correctly rejected'))
 
         # --- 3f: Control test - OP_TRUE must still work ---
         print(sub_test('3f. OP_TRUE in tapscript -> MUST ACCEPT (control test)'))

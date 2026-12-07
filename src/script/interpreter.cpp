@@ -101,8 +101,7 @@ bool static IsValidDilithiumPubKey(const valtype &vchPubKey) {
     if (vchPubKey.size() != CDilithiumPubKey::SIZE) {
         return false;
     }
-    // Size + structural checks (nonzero rho and nonzero t1). Used by
-    // OP_CHECKSIGDILITHIUM* (via EvalChecksigDilithium) and OP_DILITHIUM_PUBKEY.
+    // Size + structural checks (nonzero rho and nonzero t1).
     return CDilithiumPubKey(vchPubKey).IsFullyValid();
 }
 
@@ -125,7 +124,8 @@ static bool EvalChecksigDilithium(const valtype& sig, const valtype& pubkey, CSc
     // In P2MR tapscript, enforce validation weight for Dilithium sig checks
     if (sigversion == SigVersion::P2MR_TAPSCRIPT && !sig.empty()) {
         assert(execdata.m_validation_weight_left_init);
-        execdata.m_validation_weight_left -= VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED;
+        execdata.m_validation_weight_left -= (flags & SCRIPT_VERIFY_DILITHIUM_LIMITS) ?
+            VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED : VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED_LEGACY;
         if (execdata.m_validation_weight_left < 0) {
             return set_error(serror, SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT);
         }
@@ -146,7 +146,7 @@ static bool EvalChecksigDilithium(const valtype& sig, const valtype& pubkey, CSc
  * excessively padded (do not start with a 0 byte, unless an otherwise negative number follows,
  * in which case a single 0 byte is necessary and even required).
  *
- * See https://btqtalk.org/index.php?topic=8392.msg127623#msg127623
+ * See https://bitcointalk.org/index.php?topic=8392.msg127623#msg127623
  *
  * This function is consensus-critical since BIP66.
  */
@@ -219,7 +219,7 @@ bool static IsLowDERSignature(const valtype &vchSig, ScriptError* serror) {
     if (!IsValidSignatureEncoding(vchSig)) {
         return set_error(serror, SCRIPT_ERR_SIG_DER);
     }
-    // https://btq.stackexchange.com/a/12556:
+    // https://bitcoin.stackexchange.com/a/12556:
     //     Also note that inside transaction signatures, an extra hashtype byte
     //     follows the actual signature data.
     std::vector<unsigned char> vchSigCopy(vchSig.begin(), vchSig.begin() + vchSig.size() - 1);
@@ -1403,33 +1403,6 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                 }
                 break;
 
-                case OP_DILITHIUM_PUBKEY:
-                {
-                    // BTQ-AUDIT-048: once DEPLOYMENT_DILITHIUM_P2MR activates, Dilithium opcodes
-                    // are consensus-valid ONLY in P2MR tapscript (witness v2), so they cannot
-                    // retroactively change pre-existing script semantics. Before activation,
-                    // preserve the historical rule (rejected in BIP341 tapscript only) so
-                    // pre-fork blocks keep validating.
-                    if (flags & SCRIPT_VERIFY_DILITHIUM_P2MR_ONLY) {
-                        if (sigversion != SigVersion::P2MR_TAPSCRIPT) return set_error(serror, SCRIPT_ERR_TAPSCRIPT_DILITHIUM);
-                    } else if (sigversion == SigVersion::TAPSCRIPT) {
-                        return set_error(serror, SCRIPT_ERR_TAPSCRIPT_DILITHIUM);
-                    }
-                    if (!(flags & SCRIPT_VERIFY_DILITHIUM)) {
-                        return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PUBKEYTYPE);
-                    }
-
-                    // (pubkey -- bool)
-                    if (stack.size() < 1)
-                        return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
-
-                    valtype& vchPubKey = stacktop(-1);
-                    bool fSuccess = IsValidDilithiumPubKey(vchPubKey);
-                    popstack(stack);
-                    stack.push_back(fSuccess ? vchTrue : vchFalse);
-                }
-                break;
-
                 default:
                     return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
             }
@@ -2475,12 +2448,13 @@ size_t static WitnessSigOps(int witversion, const std::vector<unsigned char>& wi
     }
 
     if (witversion == 2 && witprogram.size() == WITNESS_V2_P2MR_SIZE && witness.stack.size() >= 2) {
-        // P2MR witness: [args...] [script] [control_block] [optional annex]
-        // Mirror VerifyWitnessProgram's annex / control / script indexing, then
-        // reuse GetSigOpCount(true) so Dilithium and ECDSA opcodes get the
-        // same weighting as legacy / P2WSH, including accurate multisig key counts.
-        // OP_CHECKSIGADD is a tapscript sigop in this leaf. The flag is set
-        // only here, so legacy, P2SH, and P2WSH counts stay unchanged.
+        // From DEPLOYMENT_DILITHIUM_LIMITS onward, v2 P2MR contributes 0 block
+        // sigops (matching BIP342 v1 tapscript); m_validation_weight_left bounds
+        // Dilithium signature checks. Pre-activation blocks keep the historical
+        // P2MR sigop count so running testnet nodes stay consensus-compatible.
+        if (flags & SCRIPT_VERIFY_DILITHIUM_LIMITS) {
+            return 0;
+        }
         const size_t last = witness.stack.size() - 1;
         const bool has_annex = !witness.stack[last].empty() && witness.stack[last][0] == ANNEX_TAG;
         const size_t control_idx = has_annex ? last - 1 : last;
@@ -2488,7 +2462,7 @@ size_t static WitnessSigOps(int witversion, const std::vector<unsigned char>& wi
         const size_t script_idx = control_idx - 1;
 
         CScript subscript(witness.stack[script_idx].begin(), witness.stack[script_idx].end());
-        return subscript.GetSigOpCount(true, /*count_checksigadd=*/true);
+        return subscript.GetSigOpCount(true, /*saturate=*/false, /*count_checksigadd=*/true);
     }
 
     // Future flags may be implemented here.

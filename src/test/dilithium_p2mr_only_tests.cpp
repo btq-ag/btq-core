@@ -99,6 +99,28 @@ BOOST_AUTO_TEST_CASE(testnet_dilithium_p2mr_height_is_settable)
                       std::numeric_limits<int>::max());
 }
 
+BOOST_AUTO_TEST_CASE(chainparams_dilithium_limits)
+{
+    for (const ChainType chain : {ChainType::BTQMAIN, ChainType::BTQREGTEST, ChainType::BTQSIGNET}) {
+        const auto params{CreateChainParams(*m_node.args, chain)};
+        const auto& consensus{params->GetConsensus()};
+        BOOST_CHECK_EQUAL(consensus.nDilithiumLimitsHeight, 1);
+        BOOST_CHECK_EQUAL(consensus.MaxBlockSigOpsCost(0), MAX_BLOCK_SIGOPS_COST);
+        BOOST_CHECK_EQUAL(consensus.MaxBlockSigOpsCost(1), MAX_BLOCK_SIGOPS_COST_DILITHIUM_LIMITS);
+    }
+
+    // Running Dilithium5 testnet keeps dilithium_limits unscheduled by default.
+    const auto testnet{CreateChainParams(*m_node.args, ChainType::BTQTEST)};
+    BOOST_CHECK_EQUAL(testnet->GetConsensus().nDilithiumLimitsHeight, std::numeric_limits<int>::max());
+    BOOST_CHECK_EQUAL(testnet->GetConsensus().MaxBlockSigOpsCost(1), MAX_BLOCK_SIGOPS_COST);
+
+    BOOST_CHECK(STANDARD_SCRIPT_VERIFY_FLAGS & SCRIPT_VERIFY_DILITHIUM_LIMITS);
+    BOOST_CHECK(!(MANDATORY_SCRIPT_VERIFY_FLAGS & SCRIPT_VERIFY_DILITHIUM_LIMITS));
+    BOOST_CHECK_EQUAL(VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED, 2829);
+    BOOST_CHECK_EQUAL(VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED_LEGACY, 500);
+    BOOST_CHECK_EQUAL(MAX_BLOCK_SIGOPS_COST_DILITHIUM_LIMITS, 160000);
+}
+
 BOOST_AUTO_TEST_CASE(dilithium_opcodes_rejected_outside_p2mr_when_flag_set)
 {
     CDilithiumKey key;
