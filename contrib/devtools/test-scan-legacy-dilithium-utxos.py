@@ -30,6 +30,8 @@ OP_0 = 0x00
 
 H20 = bytes(range(20))
 H32 = bytes(range(32))
+# Dilithium5 / ML-DSA-87 signature size (BTQ_DILITHIUM_SIGNATURE_SIZE).
+DILITHIUM_SIG_SIZE = 4627
 
 
 def push(data):
@@ -136,7 +138,7 @@ class TestScanBookkeeping(unittest.TestCase):
         # which is what lets the second be reported.
         self.scan.add_output("cc" * 32, 0, P2WPKH, 1.0, 100)
         self.scan.add_output("dd" * 32, 0, P2WPKH, 2.0, 101)
-        self.scan.spend("cc" * 32, 0, [b"\x00" * 2420, dilithium_pubkey()], b"", "spender")
+        self.scan.spend("cc" * 32, 0, [b"\x00" * DILITHIUM_SIG_SIZE, dilithium_pubkey()], b"", "spender")
 
         visible, hidden, residual = self.scan.findings()
         self.assertEqual(visible, [])
