@@ -176,6 +176,40 @@ static void initTranslations(QTranslator &qtTranslatorBase, QTranslator &qtTrans
     }
 }
 
+/**
+ * Qt names the macOS preferences file after the organization domain
+ * (org.btq.BTQ-Qt for "btq.org"), so changing QAPP_ORG_DOMAIN moved the GUI
+ * settings to a new file. Copy each network's settings across once. Windows
+ * and Linux locate QSettings by organization name, which did not change.
+ *
+ * The old settings are left in place, so an older btq-qt still finds them.
+ * A marker in the old file stops a later start from copying them again, for
+ * example after the user resets the options.
+ */
+[[maybe_unused]] static void MigrateLegacyOrgDomainSettings()
+{
+    static const QString migrated_key{QStringLiteral("MigratedToNewOrgDomain")};
+    for (const char* app : {QAPP_APP_NAME_DEFAULT, QAPP_APP_NAME_TESTNET, QAPP_APP_NAME_SIGNET, QAPP_APP_NAME_REGTEST}) {
+        QSettings legacy(QAPP_ORG_DOMAIN_LEGACY, app);
+        // Without this, allKeys() also lists system-wide preferences.
+        legacy.setFallbacksEnabled(false);
+        if (legacy.value(migrated_key, false).toBool()) continue;
+        const QStringList keys{legacy.allKeys()};
+        if (keys.isEmpty()) continue;
+
+        QSettings current(QAPP_ORG_DOMAIN, app);
+        current.setFallbacksEnabled(false);
+        if (current.allKeys().isEmpty()) {
+            for (const QString& key : keys) {
+                current.setValue(key, legacy.value(key));
+            }
+            current.sync();
+        }
+        legacy.setValue(migrated_key, true);
+        legacy.sync();
+    }
+}
+
 static bool ErrorSettingsRead(const bilingual_str& error, const std::vector<std::string>& details)
 {
     QMessageBox messagebox(QMessageBox::Critical, PACKAGE_NAME, QString::fromStdString(strprintf("%s.", error.translated)), QMessageBox::Reset | QMessageBox::Abort);
@@ -560,6 +594,9 @@ int GuiMain(int argc, char* argv[])
     QApplication::setOrganizationName(QAPP_ORG_NAME);
     QApplication::setOrganizationDomain(QAPP_ORG_DOMAIN);
     QApplication::setApplicationName(QAPP_APP_NAME_DEFAULT);
+#ifdef Q_OS_MACOS
+    MigrateLegacyOrgDomainSettings();
+#endif
 
     /// 4. Initialization of translations, so that intro dialog is in user's language
     // Now that QSettings are accessible, initialize translations
