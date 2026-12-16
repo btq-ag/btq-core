@@ -204,6 +204,8 @@ static void initTranslations(QTranslator &qtTranslatorBase, QTranslator &qtTrans
                 current.setValue(key, legacy.value(key));
             }
             current.sync();
+            // Leave the old file unmarked if the copy was not saved, so the next start retries.
+            if (current.status() != QSettings::NoError) continue;
         }
         legacy.setValue(migrated_key, true);
         legacy.sync();
