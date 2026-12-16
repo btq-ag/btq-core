@@ -47,7 +47,10 @@ static const int TOOLTIP_WRAP_THRESHOLD = 80;
 #define SPINNER_FRAMES 36
 
 #define QAPP_ORG_NAME "BTQ"
-#define QAPP_ORG_DOMAIN "btq.org"
+#define QAPP_ORG_DOMAIN "bitcoinquantum.com"
+/* Domain used before BTQ-288. On macOS, Qt names the preferences file after the
+ * organization domain, so settings saved under it are migrated on startup. */
+#define QAPP_ORG_DOMAIN_LEGACY "btq.org"
 #define QAPP_APP_NAME_DEFAULT "BTQ-Qt"
 #define QAPP_APP_NAME_TESTNET "BTQ-Qt-testnet"
 #define QAPP_APP_NAME_SIGNET "BTQ-Qt-signet"
