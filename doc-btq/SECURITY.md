@@ -144,6 +144,11 @@ Do not check downloads against `https://btqcore.org` or `https://btq.org`.
 Those domains are not this project's. Anyone who registers `btqcore.org` can
 serve whatever sums they want. This tree does not ship a binary verifier.
 
+Release binaries are published only at
+https://github.com/btq-ag/btq-core/releases. The project website,
+https://bitcoinquantum.com, links there. Treat any other download source as
+unofficial.
+
 - **Keep Updated**: Install security updates promptly
 - **Secure Setup**: Use proper firewall and access controls
 - **Backup Wallets**: Maintain secure, encrypted backups
