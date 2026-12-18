@@ -10,7 +10,7 @@ tested. It exists because none of that was previously written down or checked.
 **This branch implements ML-DSA-87 as specified in FIPS 204**, under the
 pre-standard CRYSTALS-Dilithium naming (Dilithium5).
 
-The naming is historical and pervasive — `Dilithium2`, `pqcrystals_dilithium2_ref`,
+The naming is historical and pervasive — `Dilithium5`, `pqcrystals_dilithium5_ref`,
 `OP_CHECKSIGDILITHIUM`, `BTQ_DILITHIUM_*` — but the algorithm is the standard.
 The parameters in `ref/params.h` are post-round-3: `TRBYTES 64`, `RNDBYTES 32`,
 and a `CTILDEBYTES` that varies 32/48/64 by security level. Round-3 Dilithium

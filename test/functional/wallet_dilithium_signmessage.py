@@ -47,7 +47,7 @@ class WalletDilithiumSignMessageTest(BTQTestFramework):
         assert not wallet.verifydilithiumsignature(message, other_address, signature)
 
         self.log.info("The signature is over a hash of the message, not the message bytes")
-        # A Dilithium2 signature is fixed-size, so length says nothing; what says
+        # A Dilithium5 signature is fixed-size, so length says nothing; what says
         # something is that a 32-byte message and a long one are equally signable
         # and neither signature transfers to the other.
         short = wallet.signmessagewithdilithium(address, "x" * 32)
