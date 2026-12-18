@@ -75,8 +75,11 @@ static constexpr int64_t VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED_LEGACY{500
 // Dilithium opcode cost in legacy, P2SH, and witness-v0 sigop accounting,
 // including pre-P2MR-only witness-v0 keyhash and pre-dilithium_limits P2MR
 // leaves. Once SCRIPT_VERIFY_DILITHIUM_LIMITS is active, P2MR leaves are not
-// included in the block sigop total. Do not lower 50 without a written DoS
-// argument: these scripts are still counted before execution.
+// included in the block sigop total. Issue #352 measured ML-DSA-87 via
+// bench_btq's input-level rule ceil(ratio * 1.5) at 12 (Xeon E-2236) and 10
+// (Ryzen 9 5950X), both well under 50. Do not lower 50 without a written DoS
+// argument: these scripts are still counted before execution, and changing 50
+// would hard-fork chains with nDilithiumLimitsHeight unscheduled.
 static constexpr unsigned int DILITHIUM_SIGOP_COST = 50;
 
 // How much weight budget is added to the witness size (Tapscript only, see BIP 342).
