@@ -10,6 +10,7 @@
 #include <node/miner.h>
 #include <pow.h>
 #include <random.h>
+#include <streams.h>
 #include <test/util/random.h>
 #include <test/util/script.h>
 #include <test/util/setup_common.h>
@@ -322,6 +323,41 @@ BOOST_AUTO_TEST_CASE(mempool_locks_reorg)
         // We can join the other thread, which returns when the reorg was successful
         rpc_thread.join();
     }
+}
+
+BOOST_AUTO_TEST_CASE(block_weight_boundaries)
+{
+    // Serialization fixtures only. These blocks need not pass unrelated consensus checks.
+    BOOST_CHECK_EQUAL(MAX_BLOCK_WEIGHT, 8'000'000U);
+    BOOST_CHECK_EQUAL(WITNESS_SCALE_FACTOR, 16);
+    const auto check = [](uint32_t script_bytes, size_t item_bytes, size_t stripped, size_t total, int64_t weight) {
+        CMutableTransaction tx;
+        tx.vin.resize(1);
+        tx.vout.emplace_back(0, CScript{});
+        tx.vout[0].scriptPubKey.resize(script_bytes);
+        if (item_bytes != 0) tx.vin[0].scriptWitness.stack.emplace_back(item_bytes, 0);
+
+        CBlock block;
+        block.vtx.push_back(MakeTransactionRef(std::move(tx)));
+        constexpr int stripped_version{PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS};
+        CDataStream base{SER_NETWORK, stripped_version};
+        CDataStream full{SER_NETWORK, PROTOCOL_VERSION};
+        base << block;
+        full << block;
+        BOOST_CHECK_EQUAL(base.size(), stripped);
+        BOOST_CHECK_EQUAL(full.size(), total);
+        BOOST_CHECK_EQUAL(GetSerializeSize(block, stripped_version), base.size());
+        BOOST_CHECK_EQUAL(GetSerializeSize(block, PROTOCOL_VERSION), full.size());
+        BOOST_CHECK_EQUAL(GetBlockWeight(block), weight);
+    };
+
+    // Header (80), transaction count (1), and transaction excluding the output
+    // script bytes (64, including a five-byte CompactSize) leave 145 fixed bytes.
+    check(499'855, 0, 500'000, 500'000, 8'000'000);
+    check(499'856, 0, 500'001, 500'001, 8'000'016);
+    // The marker, flag, item count and item length each add one witness byte.
+    check(499'854, 12, 499'999, 500'015, 8'000'000);
+    check(499'854, 13, 499'999, 500'016, 8'000'001);
 }
 
 BOOST_AUTO_TEST_CASE(witness_commitment_index)

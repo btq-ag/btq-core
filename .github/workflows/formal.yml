@@ -1,0 +1,52 @@
+name: Block weight proof
+
+on:
+  pull_request:
+    paths:
+      - 'formal/**'
+      - '.github/workflows/formal.yml'
+      - 'src/consensus/**'
+      - 'src/primitives/**'
+      - 'src/serialize.h'
+      - 'src/validation.cpp'
+      - 'src/test/validation_block_tests.cpp'
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  block-weight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install pinned Lean release
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o lean.zip https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.zip
+          echo '4e09ca16ff782f51f58b409e7bf983591a3fa17b85aa18d56feddca4398b7f29  lean.zip' | sha256sum -c -
+          unzip -q lean.zip
+          echo "$PWD/lean-4.19.0-linux/bin" >> "$GITHUB_PATH"
+      - name: Check source, build proofs and replay in the kernel
+        run: |
+          grep -Fxq 'leanprover/lean4:v4.19.0' formal/lean-toolchain
+          python3 formal/check.py
+      - name: Typeset paper and lightpaper
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o typst.tar.xz https://github.com/typst/typst/releases/download/v0.13.1/typst-x86_64-unknown-linux-musl.tar.xz
+          echo '7d214bfeffc2e585dc422d1a09d2b144969421281e8c7f5d784b65fc69b5673f  typst.tar.xz' | sha256sum -c -
+          tar -xJf typst.tar.xz
+          for paper in block-weight-paper block-weight-lightpaper; do
+            ./typst-x86_64-unknown-linux-musl/typst compile --ignore-system-fonts \
+              "$GITHUB_WORKSPACE/formal/reports/$paper.typ" "$paper.pdf"
+          done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: block-weight-papers
+          path: ${{ runner.temp }}/block-weight-*.pdf
+          if-no-files-found: error
