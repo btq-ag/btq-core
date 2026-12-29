@@ -1,0 +1,42 @@
+{
+  "theorems": [
+    "same_key",
+    "insert_iff",
+    "distinct_iff",
+    "coin_iff",
+    "inputs_iff",
+    "fixtures",
+    "consume_eq",
+    "effect",
+    "no_second_spend",
+    "append_spends",
+    "batch_eq",
+    "batch_iff"
+  ],
+  "source": {
+    "primitives/transaction.h": [
+      "return cmp < 0 || (cmp == 0 && a.n < b.n);",
+      "return (a.hash == b.hash && a.n == b.n);"
+    ],
+    "consensus/tx_check.cpp": [
+      "if (!vInOutPoints.insert(txin.prevout).second)"
+    ],
+    "coins.cpp": [
+      "if (!HaveCoin(tx.vin[i].prevout)) { return false; }"
+    ],
+    "consensus/tx_verify.cpp": [
+      "if (coin.IsCoinBase() && nSpendHeight - coin.nHeight < COINBASE_MATURITY)"
+    ],
+    "consensus/consensus.h": [
+      "static const int COINBASE_MATURITY = 100;"
+    ],
+    "validation.cpp": [
+      "bool is_spent = inputs.SpendCoin(txin.prevout, &txundo.vprevout.back());",
+      "UpdateCoins(tx, view, i == 0 ? undoDummy : blockundo.vtxundo.back(), pindex->nHeight);"
+    ]
+  },
+  "transcript": {
+    "rows": 1440,
+    "sha256": "27584b6b8d5c4f4edd5e6123c479bffc0fc789e747424be761dc989be329ee8a"
+  }
+}
