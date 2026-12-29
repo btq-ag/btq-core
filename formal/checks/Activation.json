@@ -1,0 +1,37 @@
+{
+  "theorems": [
+    "projection",
+    "forced",
+    "context_iff",
+    "activation_iff",
+    "after_activation",
+    "fixtures"
+  ],
+  "source": {
+    "deploymentstatus.h": [
+      "return index.nHeight >= params.DeploymentHeight(dep);"
+    ],
+    "consensus/params.h": [
+      "case DEPLOYMENT_DILITHIUM: return nDilithiumHeight; case DEPLOYMENT_DILITHIUM_P2MR: return nDilithiumP2MRHeight;"
+    ],
+    "script/interpreter.h": [
+      "SCRIPT_VERIFY_DILITHIUM = (1U << 21),",
+      "SCRIPT_VERIFY_P2MR = (1U << 22),",
+      "SCRIPT_VERIFY_DILITHIUM_P2MR_ONLY = (1U << 23),"
+    ],
+    "validation.cpp": [
+      "if (it != consensusparams.script_flag_exceptions.end()) { flags = it->second; }",
+      "if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_DILITHIUM)) { flags |= SCRIPT_VERIFY_DILITHIUM; }",
+      "if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_DILITHIUM_P2MR)) { flags |= SCRIPT_VERIFY_DILITHIUM_P2MR_ONLY; }",
+      "flags |= SCRIPT_VERIFY_P2MR; return flags;"
+    ],
+    "script/interpreter.cpp": [
+      "case OP_CHECKSIGDILITHIUM: case OP_CHECKSIGDILITHIUMVERIFY:",
+      "case OP_CHECKMULTISIGDILITHIUM: case OP_CHECKMULTISIGDILITHIUMVERIFY:",
+      {
+        "code": "if (flags & SCRIPT_VERIFY_DILITHIUM_P2MR_ONLY) { if (sigversion != SigVersion::P2MR_TAPSCRIPT) return set_error(serror, SCRIPT_ERR_TAPSCRIPT_DILITHIUM); } else if (sigversion == SigVersion::TAPSCRIPT) { return set_error(serror, SCRIPT_ERR_TAPSCRIPT_DILITHIUM); } if (!(flags & SCRIPT_VERIFY_DILITHIUM)) { return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PUBKEYTYPE); }",
+        "count": 2
+      }
+    ]
+  }
+}
