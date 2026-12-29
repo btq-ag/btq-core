@@ -6,7 +6,15 @@
     "median_index",
     "bounds",
     "older_irrelevant",
-    "fixtures"
+    "fixtures",
+    "rank",
+    "word_iff",
+    "feasible",
+    "endpoints",
+    "sorted_unique",
+    "interchangeable",
+    "same_window",
+    "header_range"
   ],
   "source": {
     "chain.h": [
@@ -18,6 +26,13 @@
     "validation.cpp": [
       "if (block.GetBlockTime() <= pindexPrev->GetMedianTimePast())",
       "if (block.Time() > now + std::chrono::seconds{MAX_FUTURE_BLOCK_TIME})"
+    ],
+    "primitives/block.h": [
+      "uint32_t nTime;"
     ]
+  },
+  "transcript": {
+    "rows": 1536,
+    "sha256": "ec10ecdbb748f12fab9953bbdb2fa6ffda30259a55bf6598fc5d01f974b1a5d0"
   }
 }

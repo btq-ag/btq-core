@@ -34,7 +34,8 @@ run_cmd do
       if info.isTheorem && name.getPrefix.getPrefix == `BTQ then
         logInfo m!"{name} uses {deps}"
       decls := decls.insert name info
-  for name in #[``block_iff, ``machine_iff, ``no_false_rejection, ``fixtures
+  for name in #[``decomposition, ``bounds, ``final_iff, ``both_iff, ``marginal_cost, ``frontier,
+      ``serialization, ``exact_words, ``machine_iff, ``no_false_rejection, ``block_iff, ``fixtures
       -- additional theorems
     ] do
     unless (decls[name]?).any (·.isTheorem) do

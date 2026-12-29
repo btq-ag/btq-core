@@ -9,3 +9,13 @@ For a non-genesis header, the admissible times are strictly above the parent’s
 * [ContextualCheckBlockHeader](../../src/validation.cpp#L3840-L3847) and [the future allowance](../../src/chain.h#L24) give `bounds`. Assume a valid nonempty parent chain, timestamps expressed in seconds and representable clock arithmetic. The empty-list default is outside this domain.
 
 Run `python3 test/functional/feature_block.py` for the [node comparison](../../test/functional/feature_block.py#L650-L702). The fixtures check histories of 1, 2, 10, 11 and 12 entries, tied times, equality with MTP and its successor, and the 900/901-second boundary.
+
+## Uniqueness and representability
+
+`sorted_unique` proves two nondecreasing permutations coincide. `interchangeable` therefore allows any conforming sort. `rank` shows the result occurs in the window and bounds elements on both sides of it. `header_range` proves representability for nonempty histories of unsigned 32-bit times. `word_iff` covers signed clock addition when `now + 900` fits, and `feasible` characterizes when at least one representable candidate exists.
+
+## Comparing 1,536 cases with compiled Core
+
+`GetMedianTimePast` is called on every prefix of 64 histories of length 24, including all-zero, all-maximum and alternating histories. The paired result compares the median. Full contextual header validation is exercised separately by the functional test.
+
+Run `python3 formal/compare.py Timestamps` after building the test binary. See the [C++ cases](../compare/Timestamps.cpp), [Lean cases](../compare/Timestamps.lean), and [recorded transcript digest](../checks/Timestamps.json).
