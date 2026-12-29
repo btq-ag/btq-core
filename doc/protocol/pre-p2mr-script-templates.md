@@ -17,7 +17,7 @@ there.
 ## P2DPK (Pay-to-Dilithium-PubKey)
 
 ```
-<1312-byte Dilithium2 pubkey> OP_CHECKSIGDILITHIUM
+<2592-byte Dilithium5 pubkey> OP_CHECKSIGDILITHIUM
 ```
 
 The quantum analogue of P2PK. The public key is committed on-chain at output creation, so the
@@ -36,7 +36,7 @@ exposure.
 ## Dilithium public-key-hash
 
 ```
-OP_DUP OP_HASH160 <20-byte HASH160(Dilithium2 pubkey)> OP_EQUALVERIFY
+OP_DUP OP_HASH160 <20-byte HASH160(Dilithium5 pubkey)> OP_EQUALVERIFY
 OP_CHECKSIGDILITHIUM
 ```
 
@@ -68,7 +68,7 @@ algorithm, so the interpreter selected the verifier from the size of the witness
 
 - A 33-byte compressed key took the ECDSA path, reconstructing
   `OP_DUP OP_HASH160 <program> OP_EQUALVERIFY OP_CHECKSIG`.
-- A 1,312-byte Dilithium2 public key reconstructed the same script with `OP_CHECKSIGDILITHIUM`
+- A 2,592-byte Dilithium5 public key (1,312-byte Dilithium2 prior to v0.6.0) reconstructed the same script with `OP_CHECKSIGDILITHIUM`
   in place of `OP_CHECKSIG`.
 
 This was the only place in the protocol where the spending algorithm was inferred rather than

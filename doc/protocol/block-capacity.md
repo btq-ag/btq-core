@@ -70,10 +70,12 @@ above allow about the same total data per 10 minutes. The adopted values allow
 twice as much non-witness data as #19, so roughly twice #19's worst-case UTXO
 growth.
 
-#19's example used ML-DSA-87. The adopted example uses ML-DSA-44, which this
-tree implements (1,312-byte public key, 2,420-byte signature). A smaller
-signature may be part of why a lower factor was considered enough. Nothing
-records that.
+#19's example used ML-DSA-87. The adopted example used ML-DSA-44 (1,312-byte
+public key, 2,420-byte signature), which this tree originally implemented
+before switching to ML-DSA-87 (2,592-byte public key, 4,627-byte signature;
+7,233-byte single-leaf P2MR witness, 7,889 WU / 494 vB at factor 16) in
+v0.6.0. A smaller signature may be part of why a lower factor was considered
+enough. Nothing records that.
 
 A single-leaf P2MR input spent with Dilithium, as worked in #216, has 41
 non-witness bytes and a 3,746-byte witness. Weight is `41 * factor + 3746`.
