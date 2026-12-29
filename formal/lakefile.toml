@@ -1,0 +1,8 @@
+name = "btq"
+defaultTargets = ["BTQ"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "BTQ"
