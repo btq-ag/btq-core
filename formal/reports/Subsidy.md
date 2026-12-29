@@ -18,6 +18,6 @@ Run `src/test/test_btq --run_test=validation_tests` for the [node comparison](..
 
 `GetBlockSubsidy` runs with intervals 1, 1,500 and 2,100,000. For eras 0 through 70 the comparison checks the boundary and both neighbors whenever the height is nonnegative, plus INT_MAX. The interval of one is synthetic.
 
-Run `python3 formal/compare.py Subsidy` after building the test binary. See the [C++ cases](../compare/Subsidy.cpp), [Lean cases](../compare/Subsidy.lean), and [recorded transcript digest](../checks/Subsidy.json).
+Run `python3 formal/compare.py Subsidy` after building the test binary. See the [C++ cases](../compare/subsidy.cpp), [Lean cases](../compare/Subsidy.lean), and [recorded transcript digest](../checks/Subsidy.json).
 
 Build the standalone preprint with `tectonic formal/reports/BTQ-300-subsidy.tex`. The proof links refer to the preceding checked revision.
