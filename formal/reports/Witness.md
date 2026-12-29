@@ -17,6 +17,6 @@ Run `python3 test/functional/feature_p2mr.py` for [no key path](../../test/funct
 
 The fixture uses `VerifyScript`, an OP_TRUE leaf, and the node's own commitment calculation for each legal size. With and without an annex it checks depths 0 through 129, odd and even parity, and both adjacent incorrect lengths. It adds three short-stack cases. The simple successful script and matching roots isolate the modeled conditions. General commitment or signature validity is outside this comparison.
 
-Run `python3 formal/compare.py Witness` after building the test binary. See the [C++ cases](../compare/Witness.cpp), [Lean cases](../compare/Witness.lean), and [recorded transcript digest](../checks/Witness.json).
+Run `python3 formal/compare.py Witness` after building the test binary. See the [C++ cases](../compare/witness.cpp), [Lean cases](../compare/Witness.lean), and [recorded transcript digest](../checks/Witness.json).
 
 Build the standalone preprint with `tectonic formal/reports/BTQ-306-witness.tex`. The proof links refer to the preceding checked revision.
