@@ -1,0 +1,28 @@
+{
+  "theorems": [
+    "same_key",
+    "insert_iff",
+    "distinct_iff",
+    "coin_iff",
+    "inputs_iff",
+    "fixtures"
+  ],
+  "source": {
+    "primitives/transaction.h": [
+      "return cmp < 0 || (cmp == 0 && a.n < b.n);",
+      "return (a.hash == b.hash && a.n == b.n);"
+    ],
+    "consensus/tx_check.cpp": [
+      "if (!vInOutPoints.insert(txin.prevout).second)"
+    ],
+    "coins.cpp": [
+      "if (!HaveCoin(tx.vin[i].prevout)) { return false; }"
+    ],
+    "consensus/tx_verify.cpp": [
+      "if (coin.IsCoinBase() && nSpendHeight - coin.nHeight < COINBASE_MATURITY)"
+    ],
+    "consensus/consensus.h": [
+      "static const int COINBASE_MATURITY = 100;"
+    ]
+  }
+}
