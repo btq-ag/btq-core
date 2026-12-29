@@ -1,6 +1,6 @@
 # BTQ-307 · Dilithium opcode context gates
 
-[Lean source](../BTQ/Consensus/Activation.lean) · [Build and audit instructions](../README.md)
+[LaTeX preprint](BTQ-307-activation.tex) · [Lean source](../BTQ/Consensus/Activation.lean) · [Build and audit instructions](../README.md)
 
 For any of the four opcodes, reaching the stack checks requires the Dilithium enable bit and the allowed execution context. Once both heights have been reached, only P2MR tapscript satisfies these gates, even under a zero flag exception.
 
@@ -19,3 +19,5 @@ Run `src/test/test_btq --run_test=validation_tests,dilithium_p2mr_only_tests` fo
 Core's `GetBlockScriptFlags` and `EvalScript` run at regtest heights 0, 1 and 2 with no exception and with each of 16 projections of a synthetic exception. Four opcodes and four admissible interpreter versions are tested. An empty stack distinguishes the context error, disabled opcode and arrival at the stack check without evaluating signatures. Each row also compares bits 21–24.
 
 Run `python3 formal/compare.py Activation` after building the test binary. See the [C++ cases](../compare/Activation.cpp), [Lean cases](../compare/Activation.lean), and [recorded transcript digest](../checks/Activation.json).
+
+Build the standalone preprint with `tectonic formal/reports/BTQ-307-activation.tex`. The proof links refer to the preceding checked revision.
