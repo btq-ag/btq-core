@@ -326,7 +326,7 @@ RPCHelpMan createp2mrspend()
             {"p2mr_id", RPCArg::Type::STR, RPCArg::Optional::NO, "P2MR metadata id"},
             {"to_address", RPCArg::Type::STR, RPCArg::Optional::NO, "Recipient address"},
             {"amount", RPCArg::Type::AMOUNT, RPCArg::Optional::NO, "Recipient amount"},
-            {"fee", RPCArg::Type::AMOUNT, RPCArg::Default{"0.00001"}, "Fixed fee amount"},
+            {"fee", RPCArg::Type::AMOUNT, RPCArg::Optional::OMITTED, "Fixed fee amount. Omit to auto-size based on the selected inputs and wallet fee rate."},
             {"change_address", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Change address. Omit to use a new P2MR address from this wallet."},
         },
         RPCResult{RPCResult::Type::OBJ, "", "", {
@@ -354,8 +354,9 @@ RPCHelpMan createp2mrspend()
             const std::string p2mr_id = request.params[0].get_str();
             const CTxDestination to_dest = DecodeDestination(request.params[1].get_str());
             const CAmount send_amount = AmountFromValue(request.params[2]);
-            const CAmount fee = request.params[3].isNull() ? AmountFromValue(UniValue("0.00001"))
-                                                            : AmountFromValue(request.params[3]);
+            const std::optional<CAmount> fee = request.params[3].isNull()
+                ? std::nullopt
+                : std::optional<CAmount>{AmountFromValue(request.params[3])};
             std::optional<CTxDestination> change_dest;
             if (request.params.size() > 4 && !request.params[4].isNull()) {
                 change_dest = DecodeDestination(request.params[4].get_str());

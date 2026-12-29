@@ -662,6 +662,31 @@ public:
         // that Chain clients do not need to know about.
         return TransactionError::OK == err;
     }
+    bool testMempoolAccept(const CTransactionRef& tx,
+        const CAmount& max_tx_fee,
+        std::string& err_string) override
+    {
+        if (!m_node.chainman || !m_node.mempool) {
+            err_string = "Mempool unavailable";
+            return false;
+        }
+        LOCK(cs_main);
+        const MempoolAcceptResult result = m_node.chainman->ProcessTransaction(tx, /*test_accept=*/true);
+        if (result.m_result_type != MempoolAcceptResult::ResultType::VALID) {
+            if (result.m_state.GetResult() == TxValidationResult::TX_MISSING_INPUTS) {
+                err_string = "missing-inputs";
+            } else {
+                err_string = result.m_state.GetRejectReason();
+                if (err_string.empty()) err_string = result.m_state.ToString();
+            }
+            return false;
+        }
+        if (max_tx_fee > 0 && result.m_base_fees.value() > max_tx_fee) {
+            err_string = "max-fee-exceeded";
+            return false;
+        }
+        return true;
+    }
     void getTransactionAncestry(const uint256& txid, size_t& ancestors, size_t& descendants, size_t* ancestorsize, CAmount* ancestorfees) override
     {
         ancestors = descendants = 0;
