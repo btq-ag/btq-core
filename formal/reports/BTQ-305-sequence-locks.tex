@@ -1,0 +1,131 @@
+% Standalone source. Build with tectonic or two passes of XeLaTeX.
+\documentclass[12pt,a4paper]{article}
+\usepackage[margin=25mm,top=26mm,bottom=26mm,headheight=16pt,headsep=15pt,footskip=28pt]{geometry}
+\usepackage{amsmath,booktabs,tabularx,xcolor}
+\usepackage[unicode,colorlinks=true]{hyperref}
+\definecolor{ink}{HTML}{142E40}
+\definecolor{teal}{HTML}{006C61}
+\definecolor{soft}{HTML}{486375}
+\definecolor{mist}{HTML}{EDF5F4}
+\definecolor{line}{HTML}{A8C2C5}
+\hypersetup{linkcolor=teal,citecolor=teal,urlcolor=teal,
+ pdftitle={First eligible blocks from last-invalid sequence bounds},pdfsubject={BTQ Core formal verification. Technical preprint 08.},
+ pdfkeywords={Lean 4, BTQ Core, consensus, formal verification, BIP 68, relative sequence locks, median time past, bit vectors}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.7pt plus 0.4pt minus 0.4pt}
+\setlength{\emergencystretch}{1.4em}
+\setlength{\abovedisplayskip}{7pt}
+\setlength{\belowdisplayskip}{7pt}
+\renewcommand{\arraystretch}{1.18}
+\renewcommand{\baselinestretch}{1.14}
+\raggedbottom
+\makeatletter
+\def\ps@btq{\def\@oddhead{\vbox{\hbox to\textwidth{\footnotesize\ttfamily\color{teal}BTQ CORE\quad/\quad FORMAL VERIFICATION\hfil\color{soft}TECHNICAL PREPRINT\quad 08}\vskip5pt\color{line}\hrule height.5pt}}
+\def\@oddfoot{\vbox{\color{line}\hrule height.45pt\vskip6pt\hbox to\textwidth{\footnotesize\color{soft}Relative sequence locks\hfil 29 December 2026\quad\textbar\quad\thepage}}}
+\let\@evenhead\@oddhead\let\@evenfoot\@oddfoot}
+\renewcommand\section{\@startsection{section}{1}{0pt}{-12pt plus -2pt minus -2pt}{4pt}{\color{ink}\fontsize{15}{17}\selectfont\bfseries}}
+\makeatother
+\pagestyle{btq}
+\newcommand{\lead}[1]{\par\textbf{\color{teal}#1}\enspace}
+\newcommand{\thm}[1]{\textcolor{teal}{\texttt{\small\detokenize{#1}}}}
+\newcommand{\id}[1]{\texttt{\small\detokenize{#1}}}
+\newcommand{\result}[2]{\par\smallskip\noindent\begingroup\setlength{\fboxsep}{10pt}\colorbox{mist}{\parbox{\dimexpr\linewidth-2\fboxsep}{\textbf{\color{teal}#1.}\enspace#2}}\endgroup\par\smallskip}
+\newcommand{\source}[2]{\href{https://github.com/btq-ag/btq-core/blob/34cc39dfd55702d0e847981f4f2ceed9167c9e11/#1}{#2}}
+\newcommand{\floor}[1]{\left\lfloor #1\right\rfloor}
+\newcommand{\headrow}[1]{\textbf{\color{teal}#1}}
+\newcommand{\smallcapline}[1]{\par\smallskip{\color{soft}\small #1\par}}
+\newcommand{\key}[1]{\textcolor{teal}{\textbf{#1}}}
+\begin{document}
+\color{ink}
+{\raggedright\fontsize{25}{28}\selectfont\bfseries First eligible blocks from\\last-invalid sequence bounds\par}
+\vspace{2pt}
+{\color{teal}\small\ttfamily BTQ-305\quad/\quad LEAN 4.19.0\quad/\quad 17 NAMED THEOREMS\par}
+\vspace{3pt}
+{\small\lead{Abstract.}A relative lock names the first eligible height or time, but the validator stores the last ineligible value. The difference of one matters at every boundary, especially when a zero requirement becomes a negative sentinel. We verify the unsigned version test, bit-field decoding and both signed maxima in BTQ Core's relative-lock calculation. We show that evaluating the pair against the candidate height and parent median time is equivalent to satisfying every enabled input's delay. A word-level refinement proves the result under explicit bounds on the pre-decrement sums.\par}
+\vspace{5pt}
+{\color{line}\hrule height.45pt}
+\section{The reference predicate}
+Let $v$ be the signed transaction version, $f$ the sequence verification flag and $s_i$ a 32-bit input sequence. The transaction-level switch is
+\[
+ E=(v\bmod 2^{32}\ge2)\land f.
+\]
+For an enabled transaction, bit 31 disables an individual lock. Bit 22 selects time units. Let $d_i=s_i\bmod2^{16}$ and let $g_i$ denote the height of the coin. Define $m(j)$ as the median time past at height $j$. The candidate height is $H=p+1$ with parent $p$ and parent time $T=m(p)$.
+
+\result{Theorem 1 (pointwise eligibility)}{If $E$ is false, the relative-lock evaluation passes. Otherwise it passes precisely when each input with bit 31 clear satisfies the applicable inequality
+\[
+ \begin{array}{ll}
+  H\ge g_i+d_i &\text{when bit 22 is clear},\\
+  T\ge m(\max(g_i-1,0))+512d_i &\text{when bit 22 is set}.
+ \end{array}
+\]}
+
+The rule follows the sequence-number semantics of BIP 68 [4]. The reference point for an input is the median before the coin's block, clamped to height zero. The endpoint uses the candidate's parent. The candidate's own timestamp appears in neither quantity.
+\newpage
+\section{Decoding the fields}
+The version comparison takes place after conversion to an unsigned 32-bit value. In the model this is the natural-number reading of a 32-bit word. Thus a version of $-1$ maps to $2^{32}-1$, and the comparison is true. Whether a transaction of that version meets unrelated checks is a separate question.
+
+Masking by \id{0x0000ffff} is reduction modulo $2^{16}$. Shifting the masked result left by nine multiplies it by $512$. Even the largest value, $65\,535\cdot512=33\,553\,920$, fits in an unsigned word. The theorem \thm{units} proves both identities. \thm{reserved} proves that sequences with matching disable bit, type bit and low field induce the same update.
+
+\section{Why the decrement is necessary}
+Write $(a,b)$ for the accumulated last-invalid pair. A candidate passes exactly when $a<H$ and $b<T$. Initialize at $(-1,-1)$. Every nonnegative candidate satisfies the empty pair.
+
+\lead{One update.}A disabled input leaves both bounds unchanged. A height input replaces $a$ by $\max(a,g_i+d_i-1)$. Its contribution to the test is therefore
+\[
+  \max(a,g_i+d_i-1)<H
+  \ \Longleftrightarrow\ a<H\ \land\ g_i+d_i\le H.
+\]
+The time case replaces the other coordinate and applies the same equivalence. The lemma \thm{last_invalid} uses integer subtraction, preserving the value $-1$ when a requirement is zero.
+
+\lead{Induction.}For an arbitrary incoming pair, \thm{step_iff} identifies the new evaluation with the old evaluation and one additional input condition. Applying this equivalence down the list proves \thm{fold_iff}. Inserting the initial pair and splitting on $E$ proves \thm{sequence_iff}. The disabled branch therefore corresponds to an implication with a false premise, including when the list is nonempty.
+
+\lead{Which input is decisive?}The maximum height can come from one input and the maximum time from another. Selecting just one input by the larger numerical delay would compare different units. The two coordinates preserve both requirements even if the most restrictive input changes after a reordering.
+\newpage
+\section{The signed calculations}
+An exact final bound alone does not justify the intermediate signed sum. The operation in Core has the form $(g_i+d_i)-1$. At the extreme, $g_i+d_i=2^{31}$ would place the decremented value inside the signed 32-bit range while the addition itself would exceed it.
+
+\result{Theorem 2 (machine refinement)}{For every active height input assume $g_i+d_i<2^{31}$. For every active time input require its selected creation median to be in $[0,2^{32})$. Then the two signed word accumulators interpreted as integers equal the mathematical last-invalid pair after every prefix.}
+
+\lead{Proof.}The height hypothesis bounds the addition and leaves at least $-1$ after decrement. For time locks the 32-bit median bound and the largest possible delay put even the intermediate sum strictly below $2^{63}$. The lemmas \thm{height_word} and \thm{time_word} show exactness at each width. Signed maxima preserve the interval from $-1$ to the respective signed maximum.
+
+The results \thm{machine_step}, \thm{machine_fold} and \thm{machine_calculate} transfer this reasoning to the loop. Applying them to any prefix preserves the premises. Using the same median function for both lookups proves \thm{parent_iff}.
+
+\lead{Model boundary.}The separate composition proof constructs the median function from an actual list of unsigned header fields. Here ancestor lookup is supplied and valid. The observable pair excludes the node's auxiliary edits to the vector of previous heights.
+\section{Comparison with compiled BTQ Core}
+Core computed both signed bounds and the final decision on a 21-header chain spaced 512 seconds apart. We crossed five versions with both flag settings, five first-coin heights and sixty ordered sequence pairs. The Lean evaluator obtains the median independently from the arithmetic progression.
+\smallcapline{The \href{https://github.com/btq-ag/btq-core/blob/e03a0cfb4eb0950d0fb4cc6fd529ddc0676772cf/formal/compare/SequenceLocks.cpp}{C++ fixture} and \href{https://github.com/btq-ag/btq-core/blob/e03a0cfb4eb0950d0fb4cc6fd529ddc0676772cf/formal/compare/SequenceLocks.lean}{Lean evaluator} agreed on 3\,000 rows. These finite observations test the translation. The proofs quantify over the specified model inputs. After a native test build, run \id{python3 formal/compare.py SequenceLocks}.}
+\newpage
+\renewcommand{\baselinestretch}{1.08}\normalsize
+\section{One unit before eligibility}
+Use $m(j)=1\,000+100j$ as a synthetic clock. A coin at height 10 with a two-block delay requires height 12. A second coin at height 4 with two time units requires $m(3)+1\,024=2\,324$. The resulting pair is $(11,2\,323)$.
+
+\begin{tabularx}{\linewidth}{@{}rrX@{}}
+\toprule
+\headrow{Height} & \headrow{Parent time} & \headrow{Isolated evaluation}\\
+\midrule
+11 & 2\,324 & Fails the height condition\\
+12 & 2\,323 & Fails the time condition\\
+12 & 2\,324 & Both conditions pass at equality\\
+\bottomrule
+\end{tabularx}
+\smallcapline{Table 1. These endpoint tests vary the evaluation arguments independently.}
+
+The miner suite and \id{feature_bip68_sequence.py} passed locally. The model also checks zero delays and the unrestricted pair when all inputs are disabled.
+\section{Reproduction and evidence}
+The executable model is in \href{https://github.com/btq-ag/btq-core/blob/e03a0cfb4eb0950d0fb4cc6fd529ddc0676772cf/formal/BTQ/Consensus/SequenceLocks.lean}{\id{BTQ.Consensus.SequenceLocks}}.
+From a local clone of \href{https://github.com/btq-ag/btq-core}{btq-core}, use the pinned proof revision in a separate worktree.
+With Python 3 and Lean 4.19.0 available, run
+\begin{flushleft}
+\small\ttfamily
+git fetch origin e03a0cfb4eb0950d0fb4cc6fd529ddc0676772cf\\
+git worktree add -{}-detach ../btq-305 FETCH\_HEAD\\
+cd ../btq-305 \&\& python3 formal/check.py
+\end{flushleft}
+{\small All 17 named theorems in this module passed the audit. It rejects local axioms, checks dependencies against \id{propext}, \id{Quot.sound} and \id{Classical.choice}, and replays the safe, total declarations over \id{Std} in a fresh environment using the same Lean kernel. Source checks compare selected C++ fragments. They cannot establish end-to-end equivalence between a manual model and compiled code.\par}
+\section*{References and artifacts}
+{\small\setlength{\parskip}{3pt}
+\noindent[1]\enspace BTQ Core, revision \href{https://github.com/btq-ag/btq-core/tree/34cc39dfd55702d0e847981f4f2ceed9167c9e11}{\id{34cc39d}}. \source{src/consensus/tx_verify.cpp\#L39-L114}{Calculation and evaluation}, \source{src/primitives/transaction.h\#L106-L127}{masks}, \source{src/validation.cpp\#L2417-L2428}{height lookup} and \source{test/functional/feature_bip68_sequence.py\#L89-L218}{functional tests}.\par
+\noindent[2]\enspace BTQ Core, \href{https://github.com/btq-ag/btq-core/tree/e03a0cfb4eb0950d0fb4cc6fd529ddc0676772cf/formal}{formal artifact \id{e03a0cfb4e}}. \href{https://github.com/btq-ag/btq-core/blob/e03a0cfb4eb0950d0fb4cc6fd529ddc0676772cf/formal/Audit.lean}{Dependency audit and kernel replay}. \href{https://github.com/btq-ag/btq-core/pull/379}{Review record \#379}.\par
+\noindent[3]\enspace The Lean Language Reference. \href{https://lean-lang.org/doc/reference/latest/Elaboration-and-Compilation/}{Elaboration and compilation} and \href{https://lean-lang.org/doc/reference/latest/Axioms/}{Axioms}. \href{https://github.com/leanprover/lean4/tree/v4.19.0}{Lean 4.19.0 source}.\par
+\noindent[4]\enspace M. Friedenbach, BtcDrak, N. Dorier and kinoshitajona. \href{https://bips.dev/68/}{BIP 68, Relative lock-time using consensus-enforced sequence numbers} (2015).\par
+}
+\end{document}

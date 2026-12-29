@@ -1,0 +1,48 @@
+{
+  "theorems": [
+    "units",
+    "last_invalid",
+    "evaluate_iff",
+    "step_iff",
+    "fold_iff",
+    "sequence_iff",
+    "fixtures",
+    "step_bounds",
+    "round_trip",
+    "word_fold",
+    "parent_iff",
+    "reserved",
+    "height_word",
+    "time_word",
+    "machine_step",
+    "machine_fold",
+    "machine_calculate"
+  ],
+  "source": {
+    "primitives/transaction.h": [
+      "static const uint32_t SEQUENCE_LOCKTIME_DISABLE_FLAG = (1U << 31);",
+      "static const uint32_t SEQUENCE_LOCKTIME_TYPE_FLAG = (1 << 22);",
+      "static const uint32_t SEQUENCE_LOCKTIME_MASK = 0x0000ffff;",
+      "static const int SEQUENCE_LOCKTIME_GRANULARITY = 9;"
+    ],
+    "consensus/tx_verify.cpp": [
+      "bool fEnforceBIP68 = static_cast<uint32_t>(tx.nVersion) >= 2 && flags & LOCKTIME_VERIFY_SEQUENCE;",
+      "if (txin.nSequence & CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG)",
+      "if (txin.nSequence & CTxIn::SEQUENCE_LOCKTIME_TYPE_FLAG)",
+      "const int64_t nCoinTime{Assert(block.GetAncestor(std::max(nCoinHeight - 1, 0)))->GetMedianTimePast()};",
+      "nMinTime = std::max(nMinTime, nCoinTime + (int64_t)((txin.nSequence & CTxIn::SEQUENCE_LOCKTIME_MASK) << CTxIn::SEQUENCE_LOCKTIME_GRANULARITY) - 1);",
+      "nMinHeight = std::max(nMinHeight, nCoinHeight + (int)(txin.nSequence & CTxIn::SEQUENCE_LOCKTIME_MASK) - 1);",
+      "if (lockPair.first >= block.nHeight || lockPair.second >= nBlockTime)",
+      "int nMinHeight = -1; int64_t nMinTime = -1;",
+      "int64_t nBlockTime = block.pprev->GetMedianTimePast();",
+      "prevHeights[txinIndex] = 0;"
+    ],
+    "validation.cpp": [
+      "if (!SequenceLocks(tx, nLockTimeFlags, prevheights, *pindex))"
+    ]
+  },
+  "transcript": {
+    "rows": 3000,
+    "sha256": "4b137f59485a600e119f631e5a07c9a90efb60e121209926958d5d23c8b5eada"
+  }
+}
