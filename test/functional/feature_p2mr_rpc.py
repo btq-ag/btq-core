@@ -146,7 +146,7 @@ class P2MRRPCTest(BTQTestFramework):
         vout_a = next(i for i, o in enumerate(wallet.gettransaction(txid_a, True, True)["decoded"]["vout"]) if o["scriptPubKey"]["hex"] == multi_dest["scriptPubKey"])
         assert wallet.lockunspent(False, [{"txid": txid_a, "vout": vout_a}])
         spend_unlocked = wallet.createp2mrspend(multi_dest["p2mr_id"], destination, Decimal("0.05"))
-        assert all(inp["txid"] != txid_a for inp in spend_unlocked["inputs"]), "createp2mrspend selected a locked coin"
+        assert_equal([inp["txid"] for inp in spend_unlocked["inputs"]], [txid_b])
         # Unlock txid_a so both inputs can be spent together without an explicit fee.
         assert wallet.lockunspent(True, [{"txid": txid_a, "vout": vout_a}])
         multi_spend = wallet.createp2mrspend(multi_dest["p2mr_id"], destination, Decimal("0.15"))
