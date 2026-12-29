@@ -1,6 +1,6 @@
 # BTQ-306 · P2MR witness and control structure
 
-[Lean source](../BTQ/Consensus/Witness.lean) · [Build and audit instructions](../README.md)
+[LaTeX preprint](BTQ-306-witness.tex) · [Lean source](../BTQ/Consensus/Witness.lean) · [Build and audit instructions](../README.md)
 
 The model starts inside the [native v2 branch](../../src/script/interpreter.cpp#L2248-L2279), assuming a 32-byte program, no P2SH wrapping, and P2MR enabled. The result records arrival at the commitment call. Hashing is opaque. No result about commitment validity or later script execution follows.
 
@@ -18,3 +18,5 @@ Run `python3 test/functional/feature_p2mr.py` for [no key path](../../test/funct
 The fixture uses `VerifyScript`, an OP_TRUE leaf, and the node's own commitment calculation for each legal size. With and without an annex it checks depths 0 through 129, odd and even parity, and both adjacent incorrect lengths. It adds three short-stack cases. The simple successful script and matching roots isolate the modeled conditions. General commitment or signature validity is outside this comparison.
 
 Run `python3 formal/compare.py Witness` after building the test binary. See the [C++ cases](../compare/Witness.cpp), [Lean cases](../compare/Witness.lean), and [recorded transcript digest](../checks/Witness.json).
+
+Build the standalone preprint with `tectonic formal/reports/BTQ-306-witness.tex`. The proof links refer to the preceding checked revision.
