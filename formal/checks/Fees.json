@@ -1,0 +1,43 @@
+{
+  "theorems": [
+    "signed_safe",
+    "amounts_safe",
+    "totals",
+    "transaction",
+    "conservation",
+    "reward_iff",
+    "block",
+    "fixtures",
+    "word_arithmetic",
+    "collect_eq",
+    "machine_iff",
+    "net_iff",
+    "count_exact",
+    "input_add_safe",
+    "transaction_word"
+  ],
+  "source": {
+    "consensus/amount.h": [
+      "inline bool MoneyRange(const CAmount& nValue) { return (nValue >= 0 && nValue <= MAX_MONEY); }",
+      "typedef int64_t CAmount;"
+    ],
+    "consensus/tx_check.cpp": [
+      "if (txout.nValue < 0)",
+      "if (txout.nValue > MAX_MONEY)",
+      "nValueOut += txout.nValue; if (!MoneyRange(nValueOut))"
+    ],
+    "consensus/tx_verify.cpp": [
+      "nValueIn += coin.out.nValue; if (!MoneyRange(coin.out.nValue) || !MoneyRange(nValueIn))",
+      "if (nValueIn < value_out)",
+      "const CAmount txfee_aux = nValueIn - value_out; if (!MoneyRange(txfee_aux))"
+    ],
+    "validation.cpp": [
+      "nFees += txfee; if (!MoneyRange(nFees))",
+      "CAmount blockReward = nFees + GetBlockSubsidy(pindex->nHeight, params.GetConsensus()); if (block.vtx[0]->GetValueOut() > blockReward)"
+    ]
+  },
+  "transcript": {
+    "rows": 1715,
+    "sha256": "9cc18f0724598d60c2b77b1acefc8e06d65c339a5a19a85806b7342275fb2d32"
+  }
+}
