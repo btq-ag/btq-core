@@ -125,4 +125,120 @@ theorem fixtures :
     sizeOK 0 = false ∧ sizeOK 1 = true ∧ sizeOK 32 = false ∧ sizeOK 33 = true ∧
     sizeOK 4097 = true ∧ sizeOK 4098 = false := by decide
 
+/-- Reconstruct every admissible path from the arguments without
+    reordering them. A valid control cannot be confused with an annex. -/
+theorem control_not_annex {c : Item} (good : wellFormed c) : c.head? ≠ some 0x50 := by
+  obtain ⟨_, b, hb, bit⟩ := good
+  rw [hb]
+  intro eq
+  have : b = 0x50 := Option.some.inj eq
+  rw [this] at bit
+  contradiction
+
+theorem construct (args : Stack) (script c : Item) (good : wellFormed c) :
+    commitment (args ++ [script, c]) = some (args, script, c) := by
+  have h := control_not_annex good
+  apply (commitment_iff _ _ _ _).mpr
+  refine ⟨?_, good⟩
+  rw [post, List.reverse_append]
+  change (strip (c :: script :: args.reverse)).2.reverse = _
+  rw [strip, if_neg h]
+  simp
+
+theorem construct_annex (args : Stack) (script c a : Item) (good : wellFormed c)
+    (tag : a.head? = some 0x50) :
+    annex (args ++ [script, c, a]) = some a ∧
+    commitment (args ++ [script, c, a]) = some (args, script, c) := by
+  constructor
+  · rw [annex, List.reverse_append]
+    change (strip (a :: c :: script :: args.reverse)).1 = _
+    rw [strip, if_pos tag]
+  · apply (commitment_iff _ _ _ _).mpr
+    refine ⟨?_, good⟩
+    rw [post, List.reverse_append]
+    change (strip (a :: c :: script :: args.reverse)).2.reverse = _
+    rw [strip, if_pos tag]
+    simp
+
+/-- A characterization on the original byte stack, eliminating post and
+    giving a left and right inverse for both possible witness shapes. -/
+theorem original_iff (xs args : Stack) (script c : Item) :
+    commitment xs = some (args, script, c) ↔ wellFormed c ∧
+      (xs = args ++ [script, c] ∨
+        ∃ a, a.head? = some 0x50 ∧ xs = args ++ [script, c, a]) := by
+  constructor
+  · intro ok
+    obtain ⟨shape, good⟩ := (commitment_iff _ _ _ _).mp ok
+    have h := removal xs
+    rw [shape] at h
+    refine ⟨good, ?_⟩
+    cases e : annex xs with
+    | none => left; simpa [e] using h
+    | some a =>
+      right
+      exact ⟨a, ((annex_iff xs a).mp e).2.2, by simpa [e] using h⟩
+  · rintro ⟨good, rfl | ⟨a, tag, rfl⟩⟩
+    · exact construct _ _ _ good
+    · exact (construct_annex _ _ _ _ good tag).2
+
+theorem unique_depth {c : Item} (good : wellFormed c) :
+    ∃ d : Nat, d ≤ 128 ∧ c.length = 1 + 32*d ∧
+      ∀ d' : Nat, c.length = 1 + 32*d' → d' = d := by
+  obtain ⟨d, bound, size⟩ := good.1
+  exact ⟨d, bound, size, fun _ _ => by omega⟩
+
+/-- Split the path following the first control byte, in wire order. -/
+def nodes : Nat → Item → List Item
+  | 0, _ => []
+  | n+1, bs => bs.take 32 :: nodes n (bs.drop 32)
+
+theorem path_roundtrip (n : Nat) (bs : Item) (h : bs.length = 32 * n) :
+    (nodes n bs).length = n ∧ (nodes n bs).flatten = bs ∧
+      ∀ node ∈ nodes n bs, node.length = 32 := by
+  induction n generalizing bs with
+  | zero =>
+    have e : bs = [] := List.length_eq_zero_iff.mp (by omega)
+    simp [e, nodes]
+  | succ n ih =>
+    obtain ⟨len, flat, every⟩ := ih (bs.drop 32) (by rw [List.length_drop]; omega)
+    rw [nodes, List.length_cons, len, List.flatten_cons, flat, List.take_append_drop]
+    refine ⟨rfl, rfl, ?_⟩
+    intro a ha
+    rcases List.mem_cons.mp ha with rfl|ha
+    · rw [List.length_take]; omega
+    · exact every _ ha
+
+/-- Bounds for every Core subspan, including the exact starting offset
+    of the terminal node. The path is fully consumed with no trailing bytes. -/
+theorem control_path {xs args : Stack} {script c : Item}
+    (pass : commitment xs = some (args, script, c)) :
+    ∃ d : Nat, d ≤ 128 ∧ (nodes d c.tail).flatten = c.tail ∧
+      (nodes d c.tail).length = d ∧ (∀ a ∈ nodes d c.tail, a.length = 32) ∧
+      (∀ i, i < d → 1 + 32*i + 32 ≤ c.length) ∧ 1 + 32*d = c.length := by
+  obtain ⟨d, hd, hc, _⟩ := unique_depth ((original_iff _ _ _ _).mp pass).1
+  obtain ⟨len, flat, every⟩ := path_roundtrip d c.tail (by rw [List.length_tail]; omega)
+  exact ⟨d, hd, flat, len, every, by intro i hi; omega, hc.symm⟩
+
+theorem encoded_path (b : BitVec 8) (siblings : List Item)
+    (odd : b.toNat % 2 = 1) (maxDepth : siblings.length ≤ 128)
+    (width : ∀ s ∈ siblings, s.length = 32) :
+    wellFormed (b :: siblings.flatten) := by
+  have len : siblings.flatten.length = 32 * siblings.length := by
+    clear maxDepth
+    induction siblings with
+    | nil => simp
+    | cons s ss ih =>
+      rw [List.flatten_cons, List.length_append, width s (by simp),
+          ih (fun a h => width _ (by simp [h])), List.length_cons]; omega
+  exact ⟨⟨siblings.length, maxDepth, by rw [List.length_cons, len]; omega⟩, b, rfl, odd⟩
+
 end BTQ.Witness
+
+-- Independently state the public contract with literal parameters.
+open BTQ.Witness in
+example (xs args : Stack) (s c : Item) :
+    commitment xs = some (args, s, c) ↔
+      ((∃ d : Nat, d ≤ 128 ∧ c.length = 1 + 32 * d) ∧
+       ∃ b, c.head? = some b ∧ b.toNat % 2 = 1) ∧
+      (xs = args ++ [s, c] ∨ ∃ a, a.head? = some 0x50 ∧ xs = args ++ [s, c, a]) :=
+  original_iff xs args s c
