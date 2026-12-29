@@ -1,0 +1,46 @@
+{
+  "theorems": [
+    "annex_iff",
+    "removal",
+    "size_iff",
+    "control_iff",
+    "commitment_iff",
+    "singleton",
+    "fixtures",
+    "control_not_annex",
+    "construct",
+    "construct_annex",
+    "original_iff",
+    "unique_depth",
+    "path_roundtrip",
+    "control_path",
+    "encoded_path"
+  ],
+  "source": {
+    "script/script.h": [
+      "static constexpr unsigned int ANNEX_TAG = 0x50;"
+    ],
+    "script/interpreter.h": [
+      "static constexpr size_t WITNESS_V2_P2MR_SIZE = 32;",
+      "static constexpr size_t P2MR_CONTROL_BASE_SIZE = 1;",
+      "static constexpr size_t P2MR_CONTROL_NODE_SIZE = 32;",
+      "static constexpr size_t P2MR_CONTROL_MAX_NODE_COUNT = 128;",
+      "static constexpr size_t P2MR_CONTROL_MAX_SIZE = P2MR_CONTROL_BASE_SIZE + P2MR_CONTROL_NODE_SIZE * P2MR_CONTROL_MAX_NODE_COUNT;"
+    ],
+    "script/interpreter.cpp": [
+      "else if (witversion == 2 && program.size() == WITNESS_V2_P2MR_SIZE && !is_p2sh)",
+      "if (!(flags & SCRIPT_VERIFY_P2MR)) return set_success(serror);",
+      "// Handle optional annex (same rules as Taproot) if (stack.size() >= 2 && !stack.back().empty() && stack.back()[0] == ANNEX_TAG) { const valtype& annex = SpanPopBack(stack);",
+      "if (stack.size() < 2) { return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH); } // Script path spending (always, since there is no key path)",
+      "const valtype& control = SpanPopBack(stack); const valtype& script = SpanPopBack(stack); if (control.size() < P2MR_CONTROL_BASE_SIZE || control.size() > P2MR_CONTROL_MAX_SIZE || ((control.size() - P2MR_CONTROL_BASE_SIZE) % P2MR_CONTROL_NODE_SIZE) != 0)",
+      "if ((control[0] & 1) != 1)",
+      "if (!VerifyP2MRCommitment(control, program, execdata.m_tapleaf_hash))",
+      "const int path_len = (control.size() - P2MR_CONTROL_BASE_SIZE) / P2MR_CONTROL_NODE_SIZE;",
+      "Span node{Span{control}.subspan(P2MR_CONTROL_BASE_SIZE + P2MR_CONTROL_NODE_SIZE * i, P2MR_CONTROL_NODE_SIZE)};"
+    ]
+  },
+  "transcript": {
+    "rows": 1043,
+    "sha256": "a0f775e43afd97e2ee49314d0dc00d32c4d23fa835326d0966878fd1fe5ce6aa"
+  }
+}

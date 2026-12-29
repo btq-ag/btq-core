@@ -1,0 +1,132 @@
+% Standalone source. Build with tectonic or two passes of XeLaTeX.
+\documentclass[12pt,a4paper]{article}
+\usepackage[margin=25mm,top=26mm,bottom=26mm,headheight=16pt,headsep=15pt,footskip=28pt]{geometry}
+\usepackage{amsmath,booktabs,tabularx,xcolor}
+\usepackage[unicode,colorlinks=true]{hyperref}
+\definecolor{ink}{HTML}{142E40}
+\definecolor{teal}{HTML}{006C61}
+\definecolor{soft}{HTML}{486375}
+\definecolor{mist}{HTML}{EDF5F4}
+\definecolor{line}{HTML}{A8C2C5}
+\hypersetup{linkcolor=teal,citecolor=teal,urlcolor=teal,
+ pdftitle={A structural characterization of P2MR witness stacks},pdfsubject={BTQ Core formal verification. Technical preprint 09.},
+ pdfkeywords={Lean 4, BTQ Core, consensus, formal verification, P2MR, script path, parsing, control block, witness}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.7pt plus 0.4pt minus 0.4pt}
+\setlength{\emergencystretch}{1.4em}
+\setlength{\abovedisplayskip}{7pt}
+\setlength{\belowdisplayskip}{7pt}
+\renewcommand{\arraystretch}{1.18}
+\renewcommand{\baselinestretch}{1.14}
+\raggedbottom
+\makeatletter
+\def\ps@btq{\def\@oddhead{\vbox{\hbox to\textwidth{\footnotesize\ttfamily\color{teal}BTQ CORE\quad/\quad FORMAL VERIFICATION\hfil\color{soft}TECHNICAL PREPRINT\quad 09}\vskip5pt\color{line}\hrule height.5pt}}
+\def\@oddfoot{\vbox{\color{line}\hrule height.45pt\vskip6pt\hbox to\textwidth{\footnotesize\color{soft}P2MR witness structure\hfil 29 December 2026\quad\textbar\quad\thepage}}}
+\let\@evenhead\@oddhead\let\@evenfoot\@oddfoot}
+\renewcommand\section{\@startsection{section}{1}{0pt}{-12pt plus -2pt minus -2pt}{4pt}{\color{ink}\fontsize{15}{17}\selectfont\bfseries}}
+\makeatother
+\pagestyle{btq}
+\newcommand{\lead}[1]{\par\textbf{\color{teal}#1}\enspace}
+\newcommand{\thm}[1]{\textcolor{teal}{\texttt{\small\detokenize{#1}}}}
+\newcommand{\id}[1]{\texttt{\small\detokenize{#1}}}
+\newcommand{\result}[2]{\par\smallskip\noindent\begingroup\setlength{\fboxsep}{10pt}\colorbox{mist}{\parbox{\dimexpr\linewidth-2\fboxsep}{\textbf{\color{teal}#1.}\enspace#2}}\endgroup\par\smallskip}
+\newcommand{\source}[2]{\href{https://github.com/btq-ag/btq-core/blob/34cc39dfd55702d0e847981f4f2ceed9167c9e11/#1}{#2}}
+\newcommand{\floor}[1]{\left\lfloor #1\right\rfloor}
+\newcommand{\headrow}[1]{\textbf{\color{teal}#1}}
+\newcommand{\smallcapline}[1]{\par\smallskip{\color{soft}\small #1\par}}
+\newcommand{\key}[1]{\textcolor{teal}{\textbf{#1}}}
+\begin{document}
+\color{ink}
+{\raggedright\fontsize{25}{28}\selectfont\bfseries A structural characterization\\of P2MR witness stacks\par}
+\vspace{2pt}
+{\color{teal}\small\ttfamily BTQ-306\quad/\quad LEAN 4.19.0\quad/\quad 15 NAMED THEOREMS\par}
+\vspace{3pt}
+{\small\lead{Abstract.}A native version-two P2MR witness may end in an optional annex. Before testing a commitment, BTQ Core removes the annex, selects a script and control block, and checks the size and parity of the control. We prove a necessary and sufficient condition directly on the original byte stack. It identifies the remaining ordered arguments, proves that no single-item input can reach the call and gives a unique depth for each admissible control. A second refinement partitions the path into 32-byte slices and reconstructs all its bytes.\par}
+\vspace{5pt}
+{\color{line}\hrule height.45pt}
+\section{The interface under study}
+We begin inside the BTQ Core branch for a native 32-byte version-two witness program with P2MR verification enabled [1]. The branch excludes wrapping through pay-to-script-hash. An item is a list of bytes. A stack is a list of items with the top on the right. Write $A\mathbin{\|}B$ for concatenation.
+
+Call an item tagged when it is nonempty and begins with \id{0x50}. A control block $c$ is structurally admissible when it begins with an odd byte and its length is $1+32d$ for an integer $d$ between zero and 128 inclusive.
+
+\result{Theorem 1 (original stack)}{The parser reaches the commitment check with residual arguments $A$, script $s$ and control $c$ exactly when $c$ is structurally admissible and the original stack is one of
+\[
+   A\mathbin{\|}[s,c]\qquad\text{or}\qquad
+   A\mathbin{\|}[s,c,a]\quad\text{with tagged }a.
+\]
+In either case the items of $A$ retain their original order.}
+
+The triple describes parser state. Core passes the control, program and leaf hash to the commitment function. The statement makes no claim about the result of the commitment comparison or later script execution.
+\newpage
+\section{Annex removal as a reversible step}
+The implementation can inspect the last item directly. Our functional representation reverses the stack and matches its head. Let $P(X)$ be the stack remaining after stripping, and $a(X)$ the optional annex.
+
+\lead{Removal lemma.}An item $a$ is returned as the annex exactly when $X$ has at least two elements, $a$ is last and $a$ is tagged. This is \thm{annex_iff}. Splitting on zero, one and at least two items establishes the length condition before the byte test. In particular, a tagged singleton stays in place. An empty trailing item is never tagged.
+
+In every case \thm{removal} reconstructs $X$ by appending the optional item to $P(X)$. Only one item can be removed. The validator then requires at least two items. Hence an empty stack, a singleton, or a two-item stack ending in an annex cannot reach the commitment call.
+
+\section{From byte tests to the two forms}
+For a control of length $n$, the validator tests
+\[
+  1\le n\le4\,097,\qquad (n-1)\bmod32=0.
+\]
+Choosing $d=\floor{(n-1)/32}$ proves necessity of the depth equation. Substitution proves sufficiency. The first byte $b$ exists whenever the bounds hold. The bit test $b\mathbin{\&}1=1$ is equivalent to $b\bmod2=1$. These facts give \thm{size_iff} and \thm{control_iff}.
+
+\lead{Proof of Theorem 1.}Popping two reversed items gives $P(X)=A\mathbin{\|}[s,c]$. Reversing the residual list restores the order of $A$. Reattach the optional annex to obtain the two forms. Conversely, a well-formed control has an odd first byte and cannot begin with the even annex tag. Thus the no-annex form is left intact, and the annex form loses exactly its final item. This proves \thm{construct}, \thm{construct_annex} and \thm{original_iff}.
+
+\lead{Unambiguity.}The two stack forms are disjoint. The final byte string of the annex form starts with an even tag, while the last item of the direct form must start with an odd byte. Once that distinction is made, removing a fixed number of items determines the remaining arguments.
+\newpage
+\section{Byte boundaries of the control path}
+The expression $1+32d$ is injective on natural depths. Every successful parse therefore has a unique depth, witnessed by \thm{unique_depth}. This supplies more than a bound on a loop counter. It gives the exact size of every slice the loop needs.
+
+\result{Theorem 2 (path decomposition)}{For a successful parse at depth $d$, the tail of the control is the concatenation of exactly $d$ lists of 32 bytes in order. Every node $i$ with $0\le i<d$ occupies the half-open interval
+\[
+ [1+32i,\ 1+32(i+1))
+\]
+inside the control. The last endpoint is the length of the control whenever $d>0$.}
+
+\lead{Proof.}Remove the first byte. The remaining length is $32d$. For $d=0$ the tail is empty. For $d=k+1$, take the first 32 bytes and recurse on the remaining $32k$. The take/drop identity shows that concatenating the result reconstructs the original tail. This is \thm{path_roundtrip}. Combining the equality with $i<d$ proves the endpoint inequality in \thm{control_path}.
+
+\lead{Construction.}Conversely, choose an odd byte and at most 128 lists of 32 bytes. Flatten the lists after the byte. Induction gives the required total length. This is \thm{encoded_path}. Neither direction uses the contents of a sibling node beyond its length.
+
+The zero-depth case has a one-byte control. It still requires a script item. There is no path from a one-item stack to the commitment call in this branch.
+\section{Comparison with compiled BTQ Core}
+We used \id{VerifyScript} with a true leaf and matching commitments for legal sizes. At depths 0 through 129 we tested odd and even controls and both neighboring invalid lengths, with and without an annex. Three short cases completed the grid. A successful script and matching root isolate the structural decision for these fixtures.
+\smallcapline{The \href{https://github.com/btq-ag/btq-core/blob/e8f37faf2bb79797bfe3bdcba8f67b45f1815964/formal/compare/Witness.cpp}{C++ fixture} and \href{https://github.com/btq-ag/btq-core/blob/e8f37faf2bb79797bfe3bdcba8f67b45f1815964/formal/compare/Witness.lean}{Lean evaluator} agreed on 1\,043 rows. These finite observations test the translation. The proofs quantify over the specified model inputs. After a native test build, run \id{python3 formal/compare.py Witness}.}
+\newpage
+\renewcommand{\baselinestretch}{1.08}\normalsize
+\section{Edges of the admissible set}
+\begin{tabularx}{\linewidth}{@{}rrX@{}}
+\toprule
+\headrow{Length} & \headrow{Depth} & \headrow{Structural test}\\
+\midrule
+0 & --- & No first byte\\
+1 & 0 & Requires odd first byte\\
+32 & --- & Incomplete first node\\
+33 & 1 & Requires odd first byte\\
+$4\,097$ & 128 & Maximum admissible depth with odd byte\\
+$4\,098$ & --- & Exceeds the size bound\\
+\bottomrule
+\end{tabularx}
+\smallcapline{Table 1. The input to this table is the control after annex removal.}
+
+The functional P2MR suite passed locally. A fixture with two arguments, a script, a control and a trailing annex also checks argument order. The structural proof leaves commitment correctness and signature validity outside its scope.
+\section{Reproduction and evidence}
+The executable model is in \href{https://github.com/btq-ag/btq-core/blob/e8f37faf2bb79797bfe3bdcba8f67b45f1815964/formal/BTQ/Consensus/Witness.lean}{\id{BTQ.Consensus.Witness}}.
+From a local clone of \href{https://github.com/btq-ag/btq-core}{btq-core}, use the pinned proof revision in a separate worktree.
+With Python 3 and Lean 4.19.0 available, run
+\begin{flushleft}
+\small\ttfamily
+git fetch origin e8f37faf2bb79797bfe3bdcba8f67b45f1815964\\
+git worktree add -{}-detach ../btq-306 FETCH\_HEAD\\
+cd ../btq-306 \&\& python3 formal/check.py
+\end{flushleft}
+{\small All 15 named theorems in this module passed the audit. It rejects local axioms, checks dependencies against \id{propext}, \id{Quot.sound} and \id{Classical.choice}, and replays the safe, total declarations over \id{Std} in a fresh environment using the same Lean kernel. Source checks compare selected C++ fragments. They cannot establish end-to-end equivalence between a manual model and compiled code.\par}
+\section*{References and artifacts}
+{\small\setlength{\parskip}{3pt}
+\noindent[1]\enspace BTQ Core, revision \href{https://github.com/btq-ag/btq-core/tree/34cc39dfd55702d0e847981f4f2ceed9167c9e11}{\id{34cc39d}}. \source{src/script/interpreter.cpp\#L2248-L2287}{Native witness branch}, \source{src/script/interpreter.h\#L248-L261}{control sizes}, \source{src/script/interpreter.cpp\#L2117-L2129}{path slices}, \source{test/functional/feature_p2mr.py\#L206-L234}{single-item cases} and \source{test/functional/feature_p2mr.py\#L452-L550}{control tests}.\par
+\noindent[2]\enspace BTQ Core, \href{https://github.com/btq-ag/btq-core/tree/e8f37faf2bb79797bfe3bdcba8f67b45f1815964/formal}{formal artifact \id{e8f37faf2b}}. \href{https://github.com/btq-ag/btq-core/blob/e8f37faf2bb79797bfe3bdcba8f67b45f1815964/formal/Audit.lean}{Dependency audit and kernel replay}. \href{https://github.com/btq-ag/btq-core/pull/380}{Review record \#380}.\par
+\noindent[3]\enspace The Lean Language Reference. \href{https://lean-lang.org/doc/reference/latest/Elaboration-and-Compilation/}{Elaboration and compilation} and \href{https://lean-lang.org/doc/reference/latest/Axioms/}{Axioms}. \href{https://github.com/leanprover/lean4/tree/v4.19.0}{Lean 4.19.0 source}.\par
+
+}
+\end{document}
