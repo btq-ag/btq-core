@@ -1,0 +1,32 @@
+{
+  "theorems": [
+    "guarded",
+    "reward_eq",
+    "formula",
+    "zero_from_29",
+    "antitone",
+    "halving",
+    "regtest",
+    "within_era",
+    "complete_eras",
+    "era_total",
+    "mainnet_total",
+    "fixtures"
+  ],
+  "source": {
+    "validation.cpp": [
+      "int halvings = nHeight / consensusParams.nSubsidyHalvingInterval;",
+      "if (halvings >= 64) return 0;",
+      "CAmount nSubsidy = 5 * COIN;",
+      "nSubsidy >>= halvings; return nSubsidy;"
+    ],
+    "consensus/amount.h": [
+      "static constexpr CAmount COIN = 100000000;",
+      "static constexpr CAmount MAX_MONEY = 21000000 * COIN;"
+    ],
+    "kernel/chainparams.cpp": [
+      "consensus.nSubsidyHalvingInterval = 2100000; // BTQ: 10x Bitcoin for 1-min blocks, same ~4yr halving",
+      "consensus.nSubsidyHalvingInterval = 1500;"
+    ]
+  }
+}
