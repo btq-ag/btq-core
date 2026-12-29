@@ -1,0 +1,29 @@
+{
+  "theorems": [
+    "product_fits",
+    "scale_eq",
+    "cost_eq",
+    "prefixes_iff",
+    "block_iff",
+    "fixtures"
+  ],
+  "source": {
+    "consensus/tx_verify.cpp": [
+      "const bool widen{(flags & SCRIPT_VERIFY_DILITHIUM_LIMITS) != 0};",
+      "const int64_t scaled{int64_t{count} * WITNESS_SCALE_FACTOR}; return widen ? scaled : static_cast<uint32_t>(scaled);",
+      "int64_t nSigOps = scale(GetLegacySigOpCount(tx)); if (tx.IsCoinBase()) return nSigOps;",
+      "if (flags & SCRIPT_VERIFY_P2SH) { nSigOps += scale(GetP2SHSigOpCount(tx, inputs)); }",
+      "nSigOps += CountWitnessSigOps(tx.vin[i].scriptSig, prevout.scriptPubKey, &tx.vin[i].scriptWitness, flags);"
+    ],
+    "consensus/params.h": [
+      "return height >= nDilithiumLimitsHeight ? MAX_BLOCK_SIGOPS_COST_DILITHIUM_LIMITS : MAX_BLOCK_SIGOPS_COST;"
+    ],
+    "consensus/consensus.h": [
+      "static const int64_t MAX_BLOCK_SIGOPS_COST = 80000;",
+      "static const int64_t MAX_BLOCK_SIGOPS_COST_DILITHIUM_LIMITS = 160000;"
+    ],
+    "validation.cpp": [
+      "nSigOpsCost += GetTransactionSigOpCost(tx, view, flags); if (nSigOpsCost > params.GetConsensus().MaxBlockSigOpsCost(pindex->nHeight))"
+    ]
+  }
+}
