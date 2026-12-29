@@ -104,9 +104,113 @@ theorem fixtures :
     reward 28 = 1 ∧ reward 29 = 0 ∧ reward 63 = 0 ∧ reward 64 = 0 ∧
     subsidy 1500 1499 = 500_000_000 ∧ subsidy 1500 1500 = 250_000_000 := by decide
 
+/-- A guarded signed 64-bit shift on the node's actual initial amount. -/
+def machine (k : Nat) : BitVec 64 :=
+  if k ≥ 64 then 0 else (500000000 : BitVec 64).sshiftRight k
+
+theorem shift_exact (k : Nat) :
+    (machine k).toNat = reward k ∧ (machine k).toInt = (reward k : Int) := by
+  have eq : (machine k).toNat = reward k := by
+    unfold machine reward
+    split
+    · rfl
+    · rw [BitVec.toNat_sshiftRight_of_msb_false (by decide)]
+      rfl
+  refine ⟨eq, ?_⟩
+  have small : reward k ≤ 500000000 := by rw [reward_eq]; exact Nat.div_le_self _ _
+  rw [BitVec.toInt_eq_toNat_cond, eq, if_pos (by omega)]
+
+theorem prefix_bounded (n : Nat) :
+    scheduled mainnet n ≤ 2_099_999_972_700_000 := by
+  have mono : ∀ m, n ≤ m → scheduled mainnet n ≤ scheduled mainnet m := by
+    intro m hm
+    induction hm with
+    | refl => exact Nat.le_refl _
+    | step _ ih => rw [scheduled]; omega
+  have total := (mainnet_total (n := n + mainnet * 29) (by omega)).1
+  rw [← total]
+  exact mono _ (by omega)
+
+def runningWord : Nat → BitVec 64
+  | 0 => 0
+  | h + 1 => runningWord h + machine (h / mainnet)
+
+/-- No prefix of the per-height addition wraps or turns negative. -/
+theorem all_prefixes (n : Nat) :
+    (runningWord n).toInt = (scheduled mainnet n : Int) ∧
+    (runningWord n).toInt ≤ 2099999972700000 := by
+  have upper := prefix_bounded n
+  have eq : (runningWord n).toInt = (scheduled mainnet n : Int) := by
+    induction n with
+    | zero => rfl
+    | succ h ih =>
+      have ih' := ih (prefix_bounded h)
+      rw [runningWord, BitVec.toInt_add, ih', (shift_exact _).2, scheduled, subsidy,
+        Int.natCast_add]
+      rw [scheduled, subsidy] at upper
+      exact Int.bmod_eq_self_of_le (by omega) (by omega)
+  exact ⟨eq, by omega⟩
+
+theorem positive_iff (k : Nat) : 0 < reward k ↔ k < 29 := by
+  constructor
+  · intro h
+    by_cases hk : 29 ≤ k
+    · rw [zero_from_29 hk] at h
+      omega
+    · omega
+  · intro hk
+    have hpow : 2^k ≤ 2^28 := Nat.pow_le_pow_right (by decide) (by omega)
+    rw [reward_eq]
+    exact (Nat.le_div_iff_mul_le (Nat.pow_pos (by decide))).mpr (by omega)
+
+/-- The same reward table applies to every positive interval. The total
+    is linear in the interval, including any unused tail of a final era. -/
+theorem era_factor (i k : Nat) : eras i k = i * eras 1 k := by
+  induction k with
+  | zero => simp [eras]
+  | succ k ih => rw [eras, eras, ih, Nat.one_mul, Nat.mul_add]
+
+theorem universal_total (i n : Nat) (pos : 0 < i) (endAt : i * 29 ≤ n) :
+    scheduled i n = i * 999999987 := by
+  have h : 29 ≤ n / i := (Nat.le_div_iff_mul_le pos).mpr (by rwa [Nat.mul_comm])
+  have t := within_era i (n/i) (n%i) (Nat.le_of_lt (Nat.mod_lt n pos))
+  have k : eras 1 (n / i) = 999999987 := by
+    have a := era_total _ h
+    rw [era_factor, mainnet] at a
+    omega
+  rw [Nat.div_add_mod, complete_eras, era_factor, k, zero_from_29 h, Nat.mul_zero,
+      Nat.add_zero] at t
+  exact t
+
+theorem scheduled_change (i h : Nat) (pos : 0 < i) :
+    scheduled i h < scheduled i (h+1) ↔ h < i * 29 := by
+  rw [scheduled, Nat.lt_add_right_iff_pos, subsidy, positive_iff, Nat.div_lt_iff_lt_mul pos,
+    Nat.mul_comm]
+
+theorem max_safe_interval (i : Nat) (pos : 0 < i) :
+    (∀ n, scheduled i n ≤ maximum) ↔ i ≤ 2100000 := by
+  constructor
+  · intro h
+    specialize h (i * 29)
+    rw [universal_total i _ pos (Nat.le_refl _), maximum] at h
+    omega
+  · intro hi n
+    have mono (a b : Nat) (h : a ≤ b) : scheduled i a ≤ scheduled i b := by
+      induction h with
+      | refl => exact Nat.le_refl _
+      | step _ ih => rw [scheduled]; omega
+    have h := mono n (n + i * 29) (by omega)
+    rw [universal_total i (n + i * 29) pos (by omega)] at h
+    unfold maximum
+    omega
+
 end BTQ.Subsidy
 
--- Pin the advertised conclusion separately from the model definitions.
+-- Independently state the public contract with literal parameters.
 example (n : Nat) (hn : 60_900_000 ≤ n) :
     BTQ.Subsidy.scheduled 2_100_000 n = 2_099_999_972_700_000 :=
   (BTQ.Subsidy.mainnet_total hn).1
+
+example (i : Nat) (h : 0 < i) :
+    (∀ n, BTQ.Subsidy.scheduled i n ≤ 2100000000000000) ↔ i ≤ 2100000 :=
+  BTQ.Subsidy.max_safe_interval i h
