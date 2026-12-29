@@ -1,0 +1,38 @@
+{
+  "theorems": [
+    "gather_eq",
+    "sort_spec",
+    "window",
+    "median_index",
+    "bounds",
+    "older_irrelevant",
+    "fixtures",
+    "rank",
+    "word_iff",
+    "feasible",
+    "endpoints",
+    "sorted_unique",
+    "interchangeable",
+    "same_window",
+    "header_range"
+  ],
+  "source": {
+    "chain.h": [
+      "static constexpr int64_t MAX_FUTURE_BLOCK_TIME = 15 * 60;",
+      "static constexpr int nMedianTimeSpan = 11;",
+      "for (int i = 0; i < nMedianTimeSpan && pindex; i++, pindex = pindex->pprev) *(--pbegin) = pindex->GetBlockTime();",
+      "std::sort(pbegin, pend); return pbegin[(pend - pbegin) / 2];"
+    ],
+    "validation.cpp": [
+      "if (block.GetBlockTime() <= pindexPrev->GetMedianTimePast())",
+      "if (block.Time() > now + std::chrono::seconds{MAX_FUTURE_BLOCK_TIME})"
+    ],
+    "primitives/block.h": [
+      "uint32_t nTime;"
+    ]
+  },
+  "transcript": {
+    "rows": 1536,
+    "sha256": "ec10ecdbb748f12fab9953bbdb2fa6ffda30259a55bf6598fc5d01f974b1a5d0"
+  }
+}
