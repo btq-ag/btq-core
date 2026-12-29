@@ -18,6 +18,6 @@ Run `python3 test/functional/feature_block.py` for the [node comparison](../../t
 
 `GetMedianTimePast` is called on every prefix of 64 histories of length 24, including all-zero, all-maximum and alternating histories. The paired result compares the median. Full contextual header validation is exercised separately by the functional test.
 
-Run `python3 formal/compare.py Timestamps` after building the test binary. See the [C++ cases](../compare/Timestamps.cpp), [Lean cases](../compare/Timestamps.lean), and [recorded transcript digest](../checks/Timestamps.json).
+Run `python3 formal/compare.py Timestamps` after building the test binary. See the [C++ cases](../compare/timestamps.cpp), [Lean cases](../compare/Timestamps.lean), and [recorded transcript digest](../checks/Timestamps.json).
 
 Build the standalone preprint with `tectonic formal/reports/BTQ-299-header-time.tex`. The proof links refer to the preceding checked revision.
