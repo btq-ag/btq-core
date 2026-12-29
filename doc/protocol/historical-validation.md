@@ -15,7 +15,7 @@ The older script templates are listed in
 
 - Dilithium opcodes were accepted in legacy, P2SH, and witness-v0 scripts.
 - A witness-v0 keyhash output did not identify a signature scheme. The interpreter selected
-  Dilithium when the spender supplied a 1,312-byte public key; otherwise it reconstructed the
+  Dilithium when the spender supplied a Dilithium public key (`BTQ_DILITHIUM_PUBKEY_SIZE`: 2,592 bytes on ML-DSA-87; 1,312 bytes on pre-v0.6.0 ML-DSA-44); otherwise it reconstructed the
   ordinary ECDSA program.
 - The P2MR-only deployment disables that size-based dispatch and confines the Dilithium opcodes
   to `SigVersion::P2MR_TAPSCRIPT`.
@@ -28,7 +28,7 @@ mandatory flags are in `src/kernel/chainparams.cpp` and `src/validation.cpp`.
 A pre-P2MR witness-v0 Dilithium spend uses the ordinary witness-v0 signature-hash construction:
 the ten-field BIP-143 serialization, the amount of the spent output, and
 `SHA256d(serialized_preimage)`. The `scriptCode` is the Dilithium witness script. The signer
-appends the one-byte sighash type to the 2,420-byte raw signature.
+appends the one-byte sighash type to the raw Dilithium signature (4,627 bytes on ML-DSA-87; 2,420 bytes on pre-v0.6.0 ML-DSA-44).
 
 This differs from a P2MR Dilithium spend, which uses the BIP-341 script-path sighash and a P2MR
 tapleaf commitment. The two routes are selected by script version, not by the signature itself.

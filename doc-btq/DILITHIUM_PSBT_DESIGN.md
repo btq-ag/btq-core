@@ -69,7 +69,7 @@ BTQ-PSBT closes the gap with first-class typed fields, normative finalization fo
 
 ### 2.1 BTQ Dilithium on-chain model
 
-- **Algorithm:** CRYSTALS-Dilithium2 (default `PUBLIC_KEY_SIZE=1312`, `SIGNATURE_SIZE=2420` bytes).
+- **Algorithm:** ML-DSA-87 / CRYSTALS-Dilithium5 (`PUBLIC_KEY_SIZE=2592`, `SIGNATURE_SIZE=4627` bytes; pre-v0.6.0 drafts targeted Dilithium2 at 1312/2420 bytes).
 - **Home for Dilithium scripts:** P2MR (SegWit v2, `WitnessV2P2MR`), BIP360-style Merkle tree of tapscript leaves (`leaf_version` typically `0xc0`).
 - **Signature version:** `SigVersion::P2MR_TAPSCRIPT` (distinct from BIP342 `TAPSCRIPT`; Dilithium opcodes are rejected outside P2MR).
 - **Sighash:** BIP341 `SignatureHashSchnorr` transcript with `execdata.m_tapleaf_hash` set. Full normative algorithm: **§2.5**.
@@ -86,7 +86,7 @@ P2MRSpendData p2mr_spenddata; // merkle_root + scripts map
 
 P2MR script-path spends **must** use `p2mr_dilithium_script_sigs` (pubkey hash + leaf hash → sig), not bare `dilithium_signatures`.
 
-**Wire vs internal key encoding:** PSBT keys carry the full 1312-byte `CDilithiumPubKey`. Internal maps use `DilithiumPKHash` (20-byte `Hash160` of the pubkey). Conversion: `DilithiumPKHash keyid = DilithiumPKHash(pubkey.GetID())` where `GetID()` returns `Hash160(pubkey_bytes)`. See §4.2 and §5.1.
+**Wire vs internal key encoding:** PSBT keys carry the full 2592-byte `CDilithiumPubKey`. Internal maps use `DilithiumPKHash` (20-byte `Hash160` of the pubkey). Conversion: `DilithiumPKHash keyid = DilithiumPKHash(pubkey.GetID())` where `GetID()` returns `Hash160(pubkey_bytes)`. See §4.2 and §5.1.
 
 ### 2.2 Production multisig: accumulator leaves (critical)
 
@@ -108,7 +108,7 @@ Source: `btq-multisig/src/multisig.cpp` (`GetScriptForDilithiumThreshold`).
 ```
 
 where `sig[k]` is either:
-- `2421` bytes (`2420` sig + `1` sighash byte) if key `k` signed, or
+- `4628` bytes (`4627` sig + `1` sighash byte) if key `k` signed, or
 - empty vector if key `k` did not sign.
 
 Key `0` is processed first by the script, so its slot is **on top** of the stack → slots are pushed in **reverse key order**.
@@ -119,8 +119,8 @@ Key `0` is processed first by the script, so its slot is **on top** of the stack
 
 | | BIP174 partial sig | Dilithium partial sig |
 |--|-------------------|----------------------|
-| Key | `0x02 \|\| secp256k1_pubkey` (33/65 B) | `dilithium_pubkey (1312 B) \|\| leaf_hash (32 B)` |
-| Value | ECDSA/DER (~72 B) | `2420 B sig + 1 B sighash_type` |
+| Key | `0x02 \|\| secp256k1_pubkey` (33/65 B) | `dilithium_pubkey (2592 B) \|\| leaf_hash (32 B)` |
+| Value | ECDSA/DER (~72 B) | `4627 B sig + 1 B sighash_type` |
 
 Reusing `PSBT_IN_PARTIAL_SIG` breaks parser key-length validation and conflates algorithms. BTQ-PSBT follows the BIP371 precedent (`PSBT_IN_TAP_SCRIPT_SIG`).
 
@@ -208,14 +208,14 @@ The hash uses tagged SHA256 with tag `"TapSighash"` (BIP341). Full field order m
 
 | Artifact | Length | Use |
 |----------|--------|-----|
-| `sig_raw` | 2420 bytes | First 2420 bytes of partial sig value. Passed to `CDilithiumPubKey::Verify(sighash, sig_raw)`. |
-| `sig_with_hashtype` | 2421 bytes | `sig_raw \|\| sighash_type_byte`. Stored as PSBT value; appended to witness stack on finalize. |
+| `sig_raw` | 4627 bytes | First 4627 bytes of partial sig value. Passed to `CDilithiumPubKey::Verify(sighash, sig_raw)`. |
+| `sig_with_hashtype` | 4628 bytes | `sig_raw \|\| sighash_type_byte`. Stored as PSBT value; appended to witness stack on finalize. |
 
 **Verification steps:**
 
 ```
-sig_raw   = partial_sig_value[0:2420]
-hashtype  = partial_sig_value[2420]
+sig_raw   = partial_sig_value[0:4627]
+hashtype  = partial_sig_value[4627]
 REJECT if hashtype != 0x01
 sighash   = SignatureHashSchnorr(..., hashtype, ...)
 ACCEPT iff pubkey.Verify(sighash, sig_raw) == true
@@ -270,9 +270,9 @@ Optional capability advertisement (non-normative): identifier `"btq.org"`, subty
 |------|------|-----|-------|----|
 | `0x19` | `PSBT_IN_P2MR_LEAF_SCRIPT` | `control_block` (variable) | `leaf_script \|\| leaf_version` (`CScript` + `uint8`) | Implemented |
 | `0x1A` | `PSBT_IN_P2MR_MERKLE_ROOT` | *(empty)* | `uint256` | Implemented |
-| `0x1B` | `PSBT_IN_P2MR_DILITHIUM_SCRIPT_SIG` | `dilithium_pubkey (1312) \|\| leaf_hash (32)` | `dilithium_sig (2420) \|\| sighash_type (1)` | Implemented |
-| `0x1C` | `PSBT_IN_P2MR_DILITHIUM_BIP32_DERIVATION` | `dilithium_pubkey (1312)` | BIP174 derivation format | Deferred (§16.3) |
-| `0x1D` | `PSBT_IN_P2MR_DILITHIUM_PUBKEY` | `dilithium_pubkey (1312)` | `leaf_hash_set \|\| KeyOriginInfo` (BIP371-style; §4.2.1) | Deferred (§16.3) |
+| `0x1B` | `PSBT_IN_P2MR_DILITHIUM_SCRIPT_SIG` | `dilithium_pubkey (2592) \|\| leaf_hash (32)` | `dilithium_sig (4627) \|\| sighash_type (1)` | Implemented |
+| `0x1C` | `PSBT_IN_P2MR_DILITHIUM_BIP32_DERIVATION` | `dilithium_pubkey (2592)` | BIP174 derivation format | Deferred (§16.3) |
+| `0x1D` | `PSBT_IN_P2MR_DILITHIUM_PUBKEY` | `dilithium_pubkey (2592)` | `leaf_hash_set \|\| KeyOriginInfo` (BIP371-style; §4.2.1) | Deferred (§16.3) |
 
 The three implemented type bytes are sufficient for the full creator → signer → finalizer
 workflow. `0x1C` and `0x1D` only carry derivation hints; a co-signer that already knows
@@ -339,10 +339,10 @@ v1 partial signatures on an input MUST all reference this unique `leaf_hash` (§
 **Wire (PSBT key for `PSBT_IN_P2MR_DILITHIUM_SCRIPT_SIG`):**
 
 ```
-key = [type=0x1B] || dilithium_pubkey (1312 bytes) || leaf_hash (32 bytes)
+key = [type=0x1B] || dilithium_pubkey (2592 bytes) || leaf_hash (32 bytes)
 ```
 
-Total key data length (excluding compact-size prefix): `1 + 1312 + 32 = 1345` bytes.
+Total key data length (excluding compact-size prefix): `1 + 2592 + 32 = 2625` bytes.
 
 **Internal map (`SignatureData::p2mr_dilithium_script_sigs`, `PSBTInput::m_p2mr_dilithium_script_sigs`):**
 
@@ -355,15 +355,15 @@ map_value = (CDilithiumPubKey, sig_with_hashtype)
 
 ```
 // Deserialize wire → internal:
-pubkey = CDilithiumPubKey(key[1:1313])
-leaf_hash = key[1313:1345]
+pubkey = CDilithiumPubKey(key[1:2593])
+leaf_hash = key[2593:2625]
 keyid = DilithiumPKHash(pubkey.GetID())   // GetID() = Hash160(pubkey_bytes)
 map[keyid, leaf_hash] = (pubkey, value)
 
 // Serialize internal → wire:
 pubkey = map_value.first
-key = [0x1B] || pubkey (1312) || leaf_hash (32)
-value = sig_with_hashtype (2421 bytes)
+key = [0x1B] || pubkey (2592) || leaf_hash (32)
+value = sig_with_hashtype (4628 bytes)
 ```
 
 Implementations MUST NOT use `DilithiumPKHash` on the wire; MUST NOT use full pubkey as internal map key.
@@ -375,7 +375,7 @@ Implementations MUST NOT use `DilithiumPKHash` on the wire; MUST NOT use full pu
 3. Duplicate `(pubkey, leaf_hash)` keys with **different** sig bytes → parse failure (`PSBT_DILITHIUM_SIG_INVALID`).
 4. Duplicate `(pubkey, leaf_hash)` keys with **identical** sig bytes → parse failure at deserialize time. Exception: idempotent re-insert during **merge** only (§5.3.3).
 5. All partial sigs on one input MUST share one `leaf_hash` (§5.3.6).
-6. Dilithium2-only in v1: pubkey MUST be exactly 1312 bytes; partial sig value MUST be exactly 2421 bytes. Dilithium5 requires a future capability bit (§15 Q1).
+6. ML-DSA-87 (Dilithium5) sizes: pubkey MUST be exactly 2592 bytes (`CDilithiumPubKey::SIZE`); partial sig value MUST be exactly 4628 bytes (`BTQ_DILITHIUM_SIGNATURE_SIZE + 1`).
 
 ### 4.3 Output type bytes
 
@@ -412,9 +412,9 @@ For input `i` spending P2MR via script path:
 
 | Constant | Value | Meaning |
 |----------|-------|---------|
-| `MAX_DILITHIUM_PUBKEY_SIZE` | 1312 | Raw pubkey bytes |
-| `MAX_DILITHIUM_SIG_RAW_SIZE` | 2420 | Raw signature bytes (`sig_raw`) |
-| `MAX_DILITHIUM_PARTIAL_SIG_VALUE_SIZE` | 2421 | PSBT value: `sig_raw + sighash_type` |
+| `MAX_DILITHIUM_PUBKEY_SIZE` | 2592 | Raw pubkey bytes |
+| `MAX_DILITHIUM_SIG_RAW_SIZE` | 4627 | Raw signature bytes (`sig_raw`) |
+| `MAX_DILITHIUM_PARTIAL_SIG_VALUE_SIZE` | 4628 | PSBT value: `sig_raw + sighash_type` |
 | `MAX_DILITHIUM_PARTIAL_SIGS_PER_INPUT` | 20 | Count of `PSBT_IN_P2MR_DILITHIUM_SCRIPT_SIG` entries |
 | `MAX_DILITHIUM_PARTIAL_SIG_PAYLOAD_PER_INPUT` | 1_500_000 bytes (~1.5 MB) | Sum of partial sig value sizes |
 | `MAX_P2MR_LEAF_SCRIPT_SIZE` | 100000 (`MAX_SCRIPT_SIZE`) | Leaf script bytes |
@@ -461,8 +461,8 @@ ValidatePSBTInput(i):
   4. Apply leaf_hash tie-break rules (§4.2.3)
   5. If PSBT_IN_P2MR_MERKLE_ROOT present: MUST equal program
   6. For each PSBT_IN_P2MR_DILITHIUM_SCRIPT_SIG:
-       a. Pubkey MUST be fully valid Dilithium2 key (1312 bytes, not all-zero)
-       b. sig value length MUST be 2421; sig_raw = first 2420 bytes
+       a. Pubkey MUST be fully valid Dilithium5 key (2592 bytes, not all-zero)
+       b. sig value length MUST be 4628; sig_raw = first 4627 bytes
        c. sighash_type byte MUST be supported per §4.6
        d. leaf_hash MUST match validated leaf from step 3
        e. Pubkey MUST be authorized by parsed leaf policy (§5.5)
@@ -599,7 +599,7 @@ on entry (type == 0x19):
 ```
 for each ((keyid, leaf_hash), (pubkey, sig_with_hashtype)) in m_p2mr_dilithium_script_sigs:
   key = SerializeToVector(PSBT_IN_P2MR_DILITHIUM_SCRIPT_SIG, pubkey_bytes, leaf_hash)
-  value = sig_with_hashtype   // 2421 bytes
+  value = sig_with_hashtype   // 4628 bytes
   emit key, value
 ```
 
@@ -608,11 +608,11 @@ for each ((keyid, leaf_hash), (pubkey, sig_with_hashtype)) in m_p2mr_dilithium_s
 ```
 on entry (type == 0x1B):
   if key already in key_lookup: REJECT
-  REQUIRE key.size() == 1 + 1312 + 32
+  REQUIRE key.size() == 1 + 2592 + 32
   pubkey = CDilithiumPubKey(key[1:1313])
   leaf_hash = uint256(key[1313:1345])
   read sig_with_hashtype from stream
-  REQUIRE sig_with_hashtype.size() == 2421
+  REQUIRE sig_with_hashtype.size() == 4628
   keyid = DilithiumPKHash(pubkey.GetID())
   m_p2mr_dilithium_script_sigs[(keyid, leaf_hash)] = (pubkey, sig_with_hashtype)
 ```
@@ -709,8 +709,8 @@ Multi-leaf choice (signer picks among several valid leaves on one input) is **ou
 
 A partial signature entry is **valid** iff ALL of the following hold:
 
-1. Pubkey is valid Dilithium2 (1312 bytes, passes `IsFullyValid()`).
-2. Value length is exactly 2421 bytes.
+1. Pubkey is valid Dilithium5 (2592 bytes, passes `IsFullyValid()`).
+2. Value length is exactly 4628 bytes.
 3. Sighash type byte is supported per §4.6 (`0x01` only).
 4. `leaf_hash` matches a validated `PSBT_IN_P2MR_LEAF_SCRIPT` entry.
 5. Pubkey is authorized by the leaf policy (`IsAuthorizedPartialSig`, §5.5).
@@ -743,7 +743,7 @@ struct P2MRDilithiumLeafPolicy {
 #### Template A — Single key
 
 ```
-<pk (1312 bytes)> OP_CHECKSIGDILITHIUM
+<pk (2592 bytes)> OP_CHECKSIGDILITHIUM
 ```
 
 → `type=SINGLE`, `m=1`, `n=1`, `pubkeys=[pk]`.
@@ -767,7 +767,7 @@ OP_0
 Parsing algorithm:
 
 1. Consume leading `OP_0`.
-2. Repeat `n` times: `OP_TOALTSTACK`, push exactly 1312 bytes, `OP_CHECKSIGDILITHIUM`, `OP_FROMALTSTACK`, `OP_ADD`.
+2. Repeat `n` times: `OP_TOALTSTACK`, push exactly 2592 bytes, `OP_CHECKSIGDILITHIUM`, `OP_FROMALTSTACK`, `OP_ADD`.
 3. Consume threshold push `m`, then `OP_GREATERTHANOREQUAL`; no trailing ops.
 4. → `type=THRESHOLD_ACCUMULATOR`, pubkeys in loop order.
 
@@ -857,7 +857,7 @@ For P2MR input `i`:
 5. Setup ScriptExecutionData per §2.5.3
 6. sighash = SignatureHashSchnorr(..., SigVersion::P2MR_TAPSCRIPT, §2.5.4)
 7. For each wallet key K authorized by policy:
-     sig_raw = Sign(K, sighash)   // 2420 bytes
+     sig_raw = Sign(K, sighash)   // 4627 bytes
      assert K.Verify(sighash, sig_raw)
      sighash_byte = PSBT_IN_SIGHASH or 0x01; reject if present and not 0x01
      sig_with_hashtype = sig_raw || sighash_byte
@@ -869,8 +869,8 @@ For P2MR input `i`:
 
 ```
 VerifyPartialSig(input, i, pubkey, leaf_hash, sig_with_hashtype):
-  sig_raw = sig_with_hashtype[0:2420]
-  hashtype = sig_with_hashtype[2420]
+  sig_raw = sig_with_hashtype[0:4627]
+  hashtype = sig_with_hashtype[4627]
   reject if hashtype unsupported (§4.6)
   reject if hashtype is not 0x01 or conflicts with PSBT_IN_SIGHASH
   recompute sighash per §2.5 (PrecomputedTransactionData + ScriptExecutionData)
@@ -1082,7 +1082,7 @@ one key, communicating only in base64 PSBTs:
 
 1. All three derive the same 2-of-3 address from the same arguments.
 2. An unsigned PSBT already advertises the leaf, its policy and the merkle root.
-3. Alice signs; the serialized PSBT carries exactly one 2421-byte signature.
+3. Alice signs; the serialized PSBT carries exactly one 4628-byte signature.
 4. Carol signs the same unsigned PSBT independently; `combinepsbt` merges the two.
 5. `finalizepsbt` → `testmempoolaccept` → broadcast → mined.
 6. Sequential signing (alice, then bob on alice's output) also completes.
@@ -1186,7 +1186,7 @@ RPC layer maps to `RPC_DESERIALIZATION_ERROR` (parse) or `RPC_INVALID_PARAMETER`
 
 | ID | Decision |
 |----|----------|
-| Q1 Dilithium5 | v2; v1 rejects non-1312/2420/2421 sizes |
+| Q1 Dilithium5 | Adopted in v0.6.0; implementation enforces 2592/4627/4628 sizes |
 | Q2 non_witness_utxo | Allowed; witness_utxo preferred |
 | Q3 PSBT v2 | Support v0 and v2 |
 | Q4 BIP registration | `doc-btq/bips/bip-btq-psbt.mediawiki` before public release |
@@ -1225,7 +1225,7 @@ RPC layer maps to `RPC_DESERIALIZATION_ERROR` (parse) or `RPC_INVALID_PARAMETER`
 | §4.6 accepts `SIGHASH_DEFAULT` (`0x00`), normalized to `0x01` | Only `SIGHASH_ALL` (`0x01`) accepted | Consensus rejects a zero-length sighash flag for Dilithium under `SigVersion::P2MR_TAPSCRIPT`, so a `0x00` partial could never be spent. Accepting then silently rewriting it would hide the mistake until broadcast. |
 | §6.5 a dedicated `FinalizeP2MRInput` separate from `ProduceSignature` | The existing `ProduceSignature` chain is taught about Dilithium leaves | One code path means signing and finalizing cannot disagree, and `ProduceSignature` already verifies the assembled witness against the transaction before reporting success. |
 | §5.6 `PSBTInputStatus` with 4 values | `P2MRInputStatus` with 6, adding `NOT_P2MR` and `UNKNOWN_LEAF` | An ambiguous spend path is a distinct, reportable state rather than something to conflate with `UNSIGNED`. |
-| §4.5 separate `MAX_DILITHIUM_PARTIAL_SIG_PAYLOAD_PER_INPUT` of 1.5 MB | Implied by the per-input count limit | 20 signatures × 2421 bytes caps the payload at ≈ 48 KB, well under the draft's figure, so a second check would be dead code. |
+| §4.5 separate `MAX_DILITHIUM_PARTIAL_SIG_PAYLOAD_PER_INPUT` of 1.5 MB | Implied by the per-input count limit | 20 signatures × 4628 bytes caps the payload at ≈ 93 KB, well under the draft's figure, so a second check would be dead code. |
 
 ### 16.3 Deferred
 
@@ -1387,8 +1387,8 @@ maturity.
 PSBT_IN_WITNESS_UTXO = { value, scriptPubKey: OP_2 <merkle_root> }
 PSBT_IN_P2MR_LEAF_SCRIPT = { key: control_block, value: leaf_script || 0xc0 }
 PSBT_IN_P2MR_DILITHIUM_SCRIPT_SIG:
-  (pk_A, leaf_hash) → sig_A (2421 bytes)
-  (pk_B, leaf_hash) → sig_B (2421 bytes)
+  (pk_A, leaf_hash) → sig_A (4628 bytes)
+  (pk_B, leaf_hash) → sig_B (4628 bytes)
 ```
 
 **After finalize — witness stack (n=3; key 0=A, key 1=B signed; key 2=C unsigned):**
@@ -1445,7 +1445,7 @@ Fixtures live in `src/test/data/dilithium_psbt/`. Each vector set includes:
 2. `VerifyP2MRCommitment` passes for control block + program.
 3. Final tx hex matches mining `testmempoolaccept` on regtest.
 4. `accumulator_2of3_signed_ab` classifies as `FINALIZABLE`; finalized classifies as `FINALIZED`.
-5. Byte length of each `PSBT_IN_P2MR_DILITHIUM_SCRIPT_SIG` value == 2421.
+5. Byte length of each `PSBT_IN_P2MR_DILITHIUM_SCRIPT_SIG` value == 4628.
 
 ### Appendix B.1 — Negative test vectors (REQUIRED for Phase 0 freeze)
 
@@ -1482,9 +1482,9 @@ Vectors regenerated when type bytes or regtest chainparams change; CI checksums 
 | Leaf hash | `TaggedHash("TapLeaf", leaf_version \|\| compact_size(script) \|\| script)` |
 | FINALIZABLE | Enough **valid** partial sigs (§5.4) to run §6.5 finalizer |
 | Control block | BIP360 P2MR witness suffix proving leaf inclusion (§4.9) |
-| `sig_raw` | 2420-byte Dilithium signature without sighash byte |
-| `sig_with_hashtype` | 2421-byte PSBT value: `sig_raw \|\| sighash_type` |
-| `DilithiumPKHash` | 20-byte `Hash160` of full 1312-byte pubkey; internal map key only |
+| `sig_raw` | 4627-byte Dilithium5 signature without sighash byte |
+| `sig_with_hashtype` | 4628-byte PSBT value: `sig_raw \|\| sighash_type` |
+| `DilithiumPKHash` | 20-byte `Hash160` of full 2592-byte pubkey; internal map key only |
 | `PrecomputedTransactionData` | BIP341 sighash cache; requires all input amounts (§2.5.2) |
 | `ScriptExecutionData` | Per-input sighash context: leaf hash, codeseparator, annex (§2.5.3) |
 | `VerifyP2MRCommitment` | Merkle path verification algorithm (§4.9) |
