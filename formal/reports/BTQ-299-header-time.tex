@@ -1,0 +1,134 @@
+% Standalone source. Build with tectonic or two passes of XeLaTeX.
+\documentclass[12pt,a4paper]{article}
+\usepackage[margin=25mm,top=26mm,bottom=26mm,headheight=16pt,headsep=15pt,footskip=28pt]{geometry}
+\usepackage{amsmath,booktabs,tabularx,xcolor}
+\usepackage[unicode,colorlinks=true]{hyperref}
+\definecolor{ink}{HTML}{142E40}
+\definecolor{teal}{HTML}{006C61}
+\definecolor{soft}{HTML}{486375}
+\definecolor{mist}{HTML}{EDF5F4}
+\definecolor{line}{HTML}{A8C2C5}
+\hypersetup{linkcolor=teal,citecolor=teal,urlcolor=teal,
+ pdftitle={The exact header timestamp interval in BTQ Core},pdfsubject={BTQ Core formal verification. Technical preprint 02.},
+ pdfkeywords={Lean 4, BTQ Core, consensus, formal verification, median time past, header validation}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.7pt plus 0.4pt minus 0.4pt}
+\setlength{\emergencystretch}{1.4em}
+\setlength{\abovedisplayskip}{7pt}
+\setlength{\belowdisplayskip}{7pt}
+\renewcommand{\arraystretch}{1.18}
+\renewcommand{\baselinestretch}{1.14}
+\raggedbottom
+\makeatletter
+\def\ps@btq{\def\@oddhead{\vbox{\hbox to\textwidth{\footnotesize\ttfamily\color{teal}BTQ CORE\quad/\quad FORMAL VERIFICATION\hfil\color{soft}TECHNICAL PREPRINT\quad 02}\vskip5pt\color{line}\hrule height.5pt}}
+\def\@oddfoot{\vbox{\color{line}\hrule height.45pt\vskip6pt\hbox to\textwidth{\footnotesize\color{soft}Header timestamps and median time past\hfil 29 December 2026\quad\textbar\quad\thepage}}}
+\let\@evenhead\@oddhead\let\@evenfoot\@oddfoot}
+\renewcommand\section{\@startsection{section}{1}{0pt}{-12pt plus -2pt minus -2pt}{4pt}{\color{ink}\fontsize{15}{17}\selectfont\bfseries}}
+\makeatother
+\pagestyle{btq}
+\newcommand{\lead}[1]{\par\textbf{\color{teal}#1}\enspace}
+\newcommand{\thm}[1]{\textcolor{teal}{\texttt{\small\detokenize{#1}}}}
+\newcommand{\id}[1]{\texttt{\small\detokenize{#1}}}
+\newcommand{\result}[2]{\par\smallskip\noindent\begingroup\setlength{\fboxsep}{10pt}\colorbox{mist}{\parbox{\dimexpr\linewidth-2\fboxsep}{\textbf{\color{teal}#1.}\enspace#2}}\endgroup\par\smallskip}
+\newcommand{\source}[2]{\href{https://github.com/btq-ag/btq-core/blob/34cc39dfd55702d0e847981f4f2ceed9167c9e11/#1}{#2}}
+\newcommand{\floor}[1]{\left\lfloor #1\right\rfloor}
+\newcommand{\headrow}[1]{\textbf{\color{teal}#1}}
+\newcommand{\smallcapline}[1]{\par\smallskip{\color{soft}\small #1\par}}
+\newcommand{\key}[1]{\textcolor{teal}{\textbf{#1}}}
+\begin{document}
+\color{ink}
+{\raggedright\fontsize{25}{28}\selectfont\bfseries The exact header timestamp interval\\in BTQ Core\par}
+\vspace{2pt}
+{\color{teal}\small\ttfamily BTQ-299\quad/\quad LEAN 4.19.0\quad/\quad 15 NAMED THEOREMS\par}
+\vspace{3pt}
+{\small\lead{Abstract.}Two time comparisons constrain a non-genesis BTQ block header. One uses the median of a finite parent history. The other uses the validating node's clock. We prove an exact admissible interval by verifying the buffer population, the sorting contract, the selected index and the endpoint inequalities. Even histories use their upper middle observation, including ties. We show that ancestors outside a full eleven-element window cannot affect the result and exhibit a clock setting for which no timestamp passes. The model holds node time fixed and assumes a valid parent chain.\par}
+\vspace{5pt}
+{\color{line}\hrule height.45pt}
+\section{A time window with two clocks}
+Represent the available chain by $X=(x_0,x_1,\ldots,x_{m-1})$, with the parent first and the oldest known ancestor last. A non-genesis candidate has $m\ge1$. The times are integer seconds. They need not be monotone by height. Let $n=\min(11,m)$ and let $Y$ be the nondecreasing rearrangement of the first $n$ observations, preserving multiplicities.
+
+Define the median time past $M(X)=Y_{\floor{n/2}}$, with zero-based indexing. At a short even length this selects the upper middle element. For two samples, 9 and 3, the selected time is 9. Neither the smaller time nor the arithmetic mean is correct.
+
+\result{Theorem 1 (header time checks)}{Fix the node clock $c$ in seconds. The two time checks in \id{ContextualCheckBlockHeader} pass for candidate timestamp $t$ exactly when
+\[
+                 M(X)<t\le c+900.
+\]
+If $m\ge11$, appending any older history changes neither $M(X)$ nor the resulting decision.}
+
+The two boundaries use different information [1]. The lower bound is determined by the parent chain. The upper bound depends on a local input. The theorem is conditional on that input. It does not promise that two nodes with different clocks will reach the same decision.
+\newpage
+\section{Deriving the order statistic}
+\lead{Lemma 1 (buffer invariant).}Let $G(k,X,B)$ be the populated section of the buffer after walking at most $k$ further ancestors, with $B$ the section already written. Because the implementation decrements a pointer before each write,
+\[
+ G(k,X,B)=\operatorname{reverse}(\operatorname{take}_k X)\mathbin{+\!\!+} B,
+\]
+where $+\!\!+$ denotes list concatenation. For $k=0$ or $X$ empty, the result is $B$. In the remaining case, prepending the head to $B$ and invoking the induction hypothesis for $k-1$ yields the same concatenation after reversing. This is \thm{gather_eq}.
+
+\lead{Lemma 2 (sorting contract).}The executable model uses insertion sort. Inserting one timestamp preserves every existing element and adds that timestamp once. If the prior list is ordered, insertion at the first element at least as large retains the order. Induction gives \thm{sort_spec}. The proof relies on the same sorted-permutation contract for the C++ library sort. Stability of equal entries is immaterial to the selected value.
+
+Combining these lemmas at $k=11$ and $B=[]$ proves \thm{window}. The output length is $n$, so $0\le\floor{n/2}<n$ whenever a parent exists. The totalized lookup in the Lean model cannot use its default. This fact is recorded separately as \thm{median_index}.
+
+\section{Endpoints and independence}
+The first rejection is $t\le M(X)$. The second is $t>c+15\cdot60$. Negating both gives \thm{bounds}. If the input list already contains eleven entries, taking eleven after any append gives the same list. Substitution through sorting and lookup proves \thm{older_irrelevant}.
+
+\result{Corollary (integer choices)}{Before any further header constraints, the number of unrestricted integer times satisfying the two inequalities is $\max(0,c+900-M(X))$. In particular, if $M(X)=c+900$, the allowable interval is empty.}
+
+This count follows by enumerating the integers from $M(X)+1$ to $c+900$ inclusive. It is a mathematical consequence of the checked interval.
+
+\lead{Scope of the count.}A protocol field can impose a separate upper bound. The next result specializes the integer interval to the representable timestamps and checks the clock operation at machine width.
+\newpage
+\section{From a rank to a representable header}
+The interval for arbitrary integers requires an extra condition for a header timestamp. The field has 32 unsigned bits. Put $U=2^{32}-1$ and write $M$ for the selected median.
+
+\lead{Order and ties.}In a pairwise nondecreasing list, each element before the middle index is at most the selected value and each one after it is at least that value. An induction on the list and indices proves the comparison. Permutation then transports membership back to the original window. Thus \thm{rank} makes the median an observed time, even if it occurs repeatedly.
+
+To prove uniqueness of the sorted sequence, compare the heads of any two sorted permutations. Each head occurs in the other sequence, so each is at most the other. Cancel the equal heads and induct. This proves \thm{sorted_unique}. Consequently \thm{interchangeable} allows the library sort to replace the executable sort whenever its postconditions hold.
+
+\result{Theorem 2 (nonempty header interval)}{For a nonempty history of unsigned header times, a representable header satisfying the two comparisons exists exactly when
+\[
+ M<c+900\quad\text{and}\quad M<U.
+\]}
+
+\lead{Proof.}Membership implies $0\le M\le U$ by \thm{header_range}. Any successful $t$ is greater than $M$ and bounded by both right endpoints. Conversely, choose $t=M+1$. Both strict inequalities place it inside the field and time bounds. This construction proves \thm{feasible}.
+
+The clock field in \thm{word_iff} is signed and 64 bits wide. The hypothesis $c+900<2^{63}$ suffices because adding a positive constant cannot cross the lower signed bound. A maximum-valued median rules out a candidate independently of the clock.
+\section{Comparison with compiled BTQ Core}
+We called \id{GetMedianTimePast} on every prefix of 64 histories, each 24 headers long. They include ties, zero, $U$, alternating extremes and unsorted samples. We observed both the appended header and the median. The clock comparison is covered by the endpoint proofs and a separate node test.
+\smallcapline{The \href{https://github.com/btq-ag/btq-core/blob/ddc927a668fc385e8854407488430591a13cedf7/formal/compare/Timestamps.cpp}{C++ fixture} and \href{https://github.com/btq-ag/btq-core/blob/ddc927a668fc385e8854407488430591a13cedf7/formal/compare/Timestamps.lean}{Lean evaluator} agreed on 1\,536 rows. These finite observations test the translation. The proofs quantify over the specified model inputs. After a native test build, run \id{python3 formal/compare.py Timestamps}.}
+\newpage
+\renewcommand{\baselinestretch}{1.08}\normalsize
+\section{Boundary evidence}
+\begin{tabularx}{\linewidth}{@{}Xrrl@{}}
+\toprule
+\headrow{History, parent first} & \headrow{Samples} & \headrow{Index} & \headrow{MTP}\\
+\midrule
+$[7]$ & 1 & 0 & 7\\
+$[9,3]$ & 2 & 1 & 9\\
+$[8,5,5,5,1]$ & 5 & 2 & 5\\
+A permutation of $1,\ldots,10$ & 10 & 5 & 6\\
+Same list, then 11 & 11 & 5 & 6\\
+Same eleven, then 999 & 11 & 5 & 6\\
+\bottomrule
+\end{tabularx}
+\smallcapline{Table 1. The twelfth timestamp is outside the window regardless of its value.}
+
+The Lean fixtures reject equality with MTP, accept the following second when within the future limit, and distinguish offsets of 900 and 901 seconds. The functional comparison in \id{feature_block.py} passed locally. Assume faithful second conversion and a representable clock addition. No assertion is made about clock synchronization, ancestry validity or the other header tests.
+\section{Reproduction and evidence}
+The executable model is in \href{https://github.com/btq-ag/btq-core/blob/ddc927a668fc385e8854407488430591a13cedf7/formal/BTQ/Consensus/Timestamps.lean}{\id{BTQ.Consensus.Timestamps}}.
+From a local clone of \href{https://github.com/btq-ag/btq-core}{btq-core}, use the pinned proof revision in a separate worktree.
+With Python 3 and Lean 4.19.0 available, run
+\begin{flushleft}
+\small\ttfamily
+git fetch origin ddc927a668fc385e8854407488430591a13cedf7\\
+git worktree add -{}-detach ../btq-299 FETCH\_HEAD\\
+cd ../btq-299 \&\& python3 formal/check.py
+\end{flushleft}
+{\small All 15 named theorems in this module passed the audit. It rejects local axioms, checks dependencies against \id{propext}, \id{Quot.sound} and \id{Classical.choice}, and replays the safe, total declarations over \id{Std} in a fresh environment using the same Lean kernel. Source checks compare selected C++ fragments. They cannot establish end-to-end equivalence between a manual model and compiled code.\par}
+\section*{References and artifacts}
+{\small\setlength{\parskip}{3pt}
+\noindent[1]\enspace BTQ Core, revision \href{https://github.com/btq-ag/btq-core/tree/34cc39dfd55702d0e847981f4f2ceed9167c9e11}{\id{34cc39d}}. \source{src/chain.h\#L287-L301}{Median window}, \source{src/chain.h\#L24}{future allowance}, \source{src/validation.cpp\#L3840-L3847}{time predicates}, \source{test/functional/feature_block.py\#L650-L702}{functional comparisons}.\par
+\noindent[2]\enspace BTQ Core, \href{https://github.com/btq-ag/btq-core/tree/ddc927a668fc385e8854407488430591a13cedf7/formal}{formal artifact \id{ddc927a668}}. \href{https://github.com/btq-ag/btq-core/blob/ddc927a668fc385e8854407488430591a13cedf7/formal/Audit.lean}{Dependency audit and kernel replay}. \href{https://github.com/btq-ag/btq-core/pull/374}{Review record \#374}.\par
+\noindent[3]\enspace The Lean Language Reference. \href{https://lean-lang.org/doc/reference/latest/Elaboration-and-Compilation/}{Elaboration and compilation} and \href{https://lean-lang.org/doc/reference/latest/Axioms/}{Axioms}. \href{https://github.com/leanprover/lean4/tree/v4.19.0}{Lean 4.19.0 source}.\par
+
+}
+\end{document}
