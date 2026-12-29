@@ -19,6 +19,6 @@ Run `src/test/test_btq --run_test=sigopcount_tests` for the [node comparison](..
 
 `GetTransactionSigOpCost` runs on constructed coinbase, P2SH and P2WSH transactions. Thirteen operation counts cross both cap boundaries under three script flag settings and both arithmetic modes. The comparison checks the signed cost and both height-selected cap decisions. The larger historical wrap is covered by Core's separate regression fixture.
 
-Run `python3 formal/compare.py SigOps` after building the test binary. See the [C++ cases](../compare/SigOps.cpp), [Lean cases](../compare/SigOps.lean), and [recorded transcript digest](../checks/SigOps.json).
+Run `python3 formal/compare.py SigOps` after building the test binary. See the [C++ cases](../compare/sigops.cpp), [Lean cases](../compare/SigOps.lean), and [recorded transcript digest](../checks/SigOps.json).
 
 Build the standalone preprint with `tectonic formal/reports/BTQ-302-sigops.tex`. The proof links refer to the preceding checked revision.
