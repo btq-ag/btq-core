@@ -6,7 +6,17 @@
     "step_iff",
     "fold_iff",
     "sequence_iff",
-    "fixtures"
+    "fixtures",
+    "step_bounds",
+    "round_trip",
+    "word_fold",
+    "parent_iff",
+    "reserved",
+    "height_word",
+    "time_word",
+    "machine_step",
+    "machine_fold",
+    "machine_calculate"
   ],
   "source": {
     "primitives/transaction.h": [
@@ -22,10 +32,17 @@
       "const int64_t nCoinTime{Assert(block.GetAncestor(std::max(nCoinHeight - 1, 0)))->GetMedianTimePast()};",
       "nMinTime = std::max(nMinTime, nCoinTime + (int64_t)((txin.nSequence & CTxIn::SEQUENCE_LOCKTIME_MASK) << CTxIn::SEQUENCE_LOCKTIME_GRANULARITY) - 1);",
       "nMinHeight = std::max(nMinHeight, nCoinHeight + (int)(txin.nSequence & CTxIn::SEQUENCE_LOCKTIME_MASK) - 1);",
-      "if (lockPair.first >= block.nHeight || lockPair.second >= nBlockTime)"
+      "if (lockPair.first >= block.nHeight || lockPair.second >= nBlockTime)",
+      "int nMinHeight = -1; int64_t nMinTime = -1;",
+      "int64_t nBlockTime = block.pprev->GetMedianTimePast();",
+      "prevHeights[txinIndex] = 0;"
     ],
     "validation.cpp": [
       "if (!SequenceLocks(tx, nLockTimeFlags, prevheights, *pindex))"
     ]
+  },
+  "transcript": {
+    "rows": 3000,
+    "sha256": "4b137f59485a600e119f631e5a07c9a90efb60e121209926958d5d23c8b5eada"
   }
 }
