@@ -1,6 +1,6 @@
 # BTQ-303 · Outpoint uniqueness and coinbase maturity
 
-[Lean source](../BTQ/Consensus/Inputs.lean) · [Build and audit instructions](../README.md)
+[LaTeX preprint](BTQ-303-inputs.tex) · [Lean source](../BTQ/Consensus/Inputs.lean) · [Build and audit instructions](../README.md)
 
 A non-coinbase transaction passes these checks exactly when every input key is unique, every lookup returns an unspent coin, and every coinbase coin is at least 100 blocks old.
 
@@ -18,3 +18,5 @@ Run `src/test/test_btq --run_test=transaction_tests` and `python3 test/functiona
 A real `CCoinsViewCache` holds subsets of three keys. `CheckTransaction` and `Consensus::CheckTxInputs` run on all ordered pairs of keys at five heights and with four coinbase masks. The fixture uses `SpendCoin` only on acceptance and compares all three remaining lookup results, including unchanged keys after a rejection.
 
 Run `python3 formal/compare.py Inputs` after building the test binary. See the [C++ cases](../compare/Inputs.cpp), [Lean cases](../compare/Inputs.lean), and [recorded transcript digest](../checks/Inputs.json).
+
+Build the standalone preprint with `tectonic formal/reports/BTQ-303-inputs.tex`. The proof links refer to the preceding checked revision.

@@ -1,0 +1,137 @@
+% Standalone source. Build with tectonic or two passes of XeLaTeX.
+\documentclass[12pt,a4paper]{article}
+\usepackage[margin=25mm,top=26mm,bottom=26mm,headheight=16pt,headsep=15pt,footskip=28pt]{geometry}
+\usepackage{amsmath,booktabs,tabularx,xcolor}
+\usepackage[unicode,colorlinks=true]{hyperref}
+\definecolor{ink}{HTML}{142E40}
+\definecolor{teal}{HTML}{006C61}
+\definecolor{soft}{HTML}{486375}
+\definecolor{mist}{HTML}{EDF5F4}
+\definecolor{line}{HTML}{A8C2C5}
+\hypersetup{linkcolor=teal,citecolor=teal,urlcolor=teal,
+ pdftitle={From outpoint uniqueness to single-use coin consumption},pdfsubject={BTQ Core formal verification. Technical preprint 06.},
+ pdfkeywords={Lean 4, BTQ Core, consensus, formal verification, outpoints, UTXO, maturity, state transition}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.7pt plus 0.4pt minus 0.4pt}
+\setlength{\emergencystretch}{1.4em}
+\setlength{\abovedisplayskip}{7pt}
+\setlength{\belowdisplayskip}{7pt}
+\renewcommand{\arraystretch}{1.18}
+\renewcommand{\baselinestretch}{1.14}
+\raggedbottom
+\makeatletter
+\def\ps@btq{\def\@oddhead{\vbox{\hbox to\textwidth{\footnotesize\ttfamily\color{teal}BTQ CORE\quad/\quad FORMAL VERIFICATION\hfil\color{soft}TECHNICAL PREPRINT\quad 06}\vskip5pt\color{line}\hrule height.5pt}}
+\def\@oddfoot{\vbox{\color{line}\hrule height.45pt\vskip6pt\hbox to\textwidth{\footnotesize\color{soft}Single-use coin consumption\hfil 29 December 2026\quad\textbar\quad\thepage}}}
+\let\@evenhead\@oddhead\let\@evenfoot\@oddfoot}
+\renewcommand\section{\@startsection{section}{1}{0pt}{-12pt plus -2pt minus -2pt}{4pt}{\color{ink}\fontsize{15}{17}\selectfont\bfseries}}
+\makeatother
+\pagestyle{btq}
+\newcommand{\lead}[1]{\par\textbf{\color{teal}#1}\enspace}
+\newcommand{\thm}[1]{\textcolor{teal}{\texttt{\small\detokenize{#1}}}}
+\newcommand{\id}[1]{\texttt{\small\detokenize{#1}}}
+\newcommand{\result}[2]{\par\smallskip\noindent\begingroup\setlength{\fboxsep}{10pt}\colorbox{mist}{\parbox{\dimexpr\linewidth-2\fboxsep}{\textbf{\color{teal}#1.}\enspace#2}}\endgroup\par\smallskip}
+\newcommand{\source}[2]{\href{https://github.com/btq-ag/btq-core/blob/34cc39dfd55702d0e847981f4f2ceed9167c9e11/#1}{#2}}
+\newcommand{\floor}[1]{\left\lfloor #1\right\rfloor}
+\newcommand{\headrow}[1]{\textbf{\color{teal}#1}}
+\newcommand{\smallcapline}[1]{\par\smallskip{\color{soft}\small #1\par}}
+\newcommand{\key}[1]{\textcolor{teal}{\textbf{#1}}}
+\begin{document}
+\color{ink}
+{\raggedright\fontsize{25}{28}\selectfont\bfseries From outpoint uniqueness to\\single-use coin consumption\par}
+\vspace{2pt}
+{\color{teal}\small\ttfamily BTQ-303\quad/\quad LEAN 4.19.0\quad/\quad 12 NAMED THEOREMS\par}
+\vspace{3pt}
+{\small\lead{Abstract.}BTQ Core checks for repeated input identifiers before consulting the unspent transaction output (UTXO) set. A successful lookup for each element of a list, taken in isolation, would allow repetition. We show that adding the duplicate check and the coinbase maturity condition yields precisely the acceptance behavior of a sequential procedure that removes coins as it goes. We characterize its complete effect on the lookup function, prove disjointness of successive spends and identify the condition needed to flatten a batch of transactions.\par}
+\vspace{5pt}
+{\color{line}\hrule height.45pt}
+\section{What an input identifies}
+An outpoint $k=(u,j)$ contains a 256-bit transaction identifier $u$ and a 32-bit output index $j$. The identifier is opaque. The theorem \thm{same_key} says two keys agree exactly when both projections agree. Thus $(u,0)$ and $(u,1)$ can coexist in one input list.
+
+Let $V$ map a key either to no entry or to a coin containing a creation height, a coinbase marker and a spent marker. Write $P_h(V,k)$ when the lookup returns an unspent coin and, if it was created by a coinbase at height $g$, the spend height $h$ satisfies $h\ge g+100$. Ordinary coins require no maturity delay.
+
+\result{Theorem 1 (snapshot test)}{For a non-coinbase input list $X$, the modeled three checks succeed precisely when
+\[
+ \operatorname{Distinct}(X)\quad\land\quad \forall k\in X,\ P_h(V,k).
+\]}
+
+The model assumes valid heights, including $g\le h$ for actual source coins. It isolates three checks from a larger pipeline [1]. A list with no inputs vacuously satisfies this formula. The node separately requires a nonempty input vector in \id{CheckTransaction}.
+\newpage
+\section{A set invariant for the duplicate check}
+The C++ loop inserts each key into a set and rejects when insertion indicates prior membership. We represent the set by the membership relation of a list $S$. Its order is immaterial. Let $I(S,X)$ be success of the insertion loop on the remaining list $X$.
+
+\lead{Lemma (strong insertion invariant).}The statement \thm{insert_iff} is
+\[
+ I(S,X)\ \Longleftrightarrow\
+ \operatorname{Distinct}(X)\ \land\ \forall k\in X,\ k\notin S.
+\]
+The empty list succeeds. For a head $a$ and tail $Y$, rejecting $a\in S$ rules out the right side immediately. Otherwise apply the induction hypothesis with $a$ added to $S$. Disjointness of $Y$ from the enlarged set says both that $a$ never recurs and that all remaining keys avoid $S$. Reassemble the two clauses for the original list. Taking $S$ empty gives \thm{distinct_iff}.
+
+\section{Availability and maturity}
+The node first checks that all inputs are available. The second loop inspects the source coins. By splitting on the result of a lookup and then on the coinbase marker, \thm{coin_iff} reduces the two conditions for a single key to $P_h(V,k)$. The guarded inequality under natural subtraction is
+\[
+ 100\le h-g\quad\Longleftrightarrow\quad g+100\le h .
+\]
+It remains false when $h<g$, since truncated subtraction then gives zero.
+
+The two traversals refer to the same snapshot. Distributing their universal quantifiers over the conjunction and applying the set invariant proves \thm{inputs_iff}, hence Theorem 1.
+
+\lead{Why the first pass matters.}For any mature coin present at $a$, the two entries of $[a,a]$ pass the availability and age predicates individually. The insertion loop fails on the second copy. This is a counterexample to removing the distinctness clause, even when no other transaction touches the view.
+
+\lead{From a snapshot to a transition.}The node checks the snapshot before consuming the inputs. To relate these stages, we need to show that a successful removal cannot change a lookup at a distinct key. This is the invariant used in the next section.
+\newpage
+\section{A refinement by removing coins}
+Let $V\setminus X$ return no entry for each key appearing in $X$ and agree with $V$ elsewhere. Define $D_h(V,X)$ recursively. With no keys left it returns $V$. With head $a$ it fails if $P_h(V,a)$ fails. Otherwise it removes $a$ and continues with the tail.
+
+\result{Theorem 2 (exact transition)}{The function $D_h$ returns a view exactly on the inputs of Theorem 1. On success the return value is $V\setminus X$. Thus, for every queried key $k$,
+\[
+ D_h(V,X)(k)=
+ \begin{cases}
+ \text{absent}& k\in X,\\
+ V(k)& k\notin X .
+ \end{cases}
+\]}
+
+\lead{Proof.}After removing $a$, a second key $b$ satisfies its local predicate exactly when $b\ne a$ and it satisfied the predicate on $V$. Use this fact to transfer the distinctness constraint for the head to availability in the updated view. Induction on the tail gives \thm{consume_eq}. Extensional equality of functions supplies the pointwise statement \thm{effect}.
+
+\lead{Two spends and a batch.}If a second list succeeds against the resulting view, its keys cannot occur in the first list. The proof \thm{no_second_spend} allows different spend heights. For a common height, \thm{append_spends} identifies sequential removal with removal of the concatenated list. Iterating this yields \thm{batch_iff}.
+
+Flattening assumes no outputs are inserted between spends. A later transaction may otherwise consume a newly created key that was absent from $V$. The separate combined ledger model tracks those insertions.
+\section{Comparison with compiled BTQ Core}
+We used eight availability masks, four coinbase masks, five heights and all nine ordered input pairs from three outpoints. We compared \id{CheckTransaction} and \id{CheckTxInputs} followed, on success, by \id{SpendCoin}. Every row reports the decision and all three final lookup results.
+\smallcapline{The \href{https://github.com/btq-ag/btq-core/blob/112d1a7eb6cb0d81108f531b0ef3eb6e63359555/formal/compare/Inputs.cpp}{C++ fixture} and \href{https://github.com/btq-ag/btq-core/blob/112d1a7eb6cb0d81108f531b0ef3eb6e63359555/formal/compare/Inputs.lean}{Lean evaluator} agreed on 1\,440 rows. These finite observations test the translation. The proofs quantify over the specified model inputs. After a native test build, run \id{python3 formal/compare.py Inputs}.}
+\newpage
+\renewcommand{\baselinestretch}{1.08}\normalsize
+\section{Decisive examples}
+\begin{tabularx}{\linewidth}{@{}Xll@{}}
+\toprule
+\headrow{Inputs from height 10} & \headrow{Spend height} & \headrow{Result}\\
+\midrule
+Two ordinary outputs with one ID & 10 & Pass\\
+Same key at positions one and three & 110 & Reject\\
+Absent coin or previously spent coin & 110 & Reject\\
+Ordinary and coinbase inputs & 109 & Reject\\
+Same pair & 110 and 111 & Pass\\
+\bottomrule
+\end{tabularx}
+\smallcapline{Table 1. Results for the isolated input checks in \thm{fixtures}.}
+
+The C++ transaction suite and \id{feature_block.py} passed locally. The functional test also exercises coinbase maturity [1]. These results leave script validity, amount checks, creation of identifiers, undo handling and storage consistency to separate arguments.
+\section{Reproduction and evidence}
+The executable model is in \href{https://github.com/btq-ag/btq-core/blob/112d1a7eb6cb0d81108f531b0ef3eb6e63359555/formal/BTQ/Consensus/Inputs.lean}{\id{BTQ.Consensus.Inputs}}.
+From a local clone of \href{https://github.com/btq-ag/btq-core}{btq-core}, use the pinned proof revision in a separate worktree.
+With Python 3 and Lean 4.19.0 available, run
+\begin{flushleft}
+\small\ttfamily
+git fetch origin 112d1a7eb6cb0d81108f531b0ef3eb6e63359555\\
+git worktree add -{}-detach ../btq-303 FETCH\_HEAD\\
+cd ../btq-303 \&\& python3 formal/check.py
+\end{flushleft}
+{\small All 12 named theorems in this module passed the audit. It rejects local axioms, checks dependencies against \id{propext}, \id{Quot.sound} and \id{Classical.choice}, and replays the safe, total declarations over \id{Std} in a fresh environment using the same Lean kernel. Source checks compare selected C++ fragments. They cannot establish end-to-end equivalence between a manual model and compiled code.\par}
+\section*{References and artifacts}
+{\small\setlength{\parskip}{3pt}
+\noindent[1]\enspace BTQ Core, revision \href{https://github.com/btq-ag/btq-core/tree/34cc39dfd55702d0e847981f4f2ceed9167c9e11}{\id{34cc39d}}. \source{src/primitives/transaction.h\#L35-L60}{Outpoints}, \source{src/consensus/tx_check.cpp\#L35-L44}{duplicate check}, \source{src/coins.cpp\#L303-L313}{availability}, \source{src/consensus/tx_verify.cpp\#L177-L201}{maturity}, \source{src/validation.cpp\#L1803-L1818}{state update} and \source{test/functional/feature_block.py\#L297-L320}{maturity test}.\par
+\noindent[2]\enspace BTQ Core, \href{https://github.com/btq-ag/btq-core/tree/112d1a7eb6cb0d81108f531b0ef3eb6e63359555/formal}{formal artifact \id{112d1a7eb6}}. \href{https://github.com/btq-ag/btq-core/blob/112d1a7eb6cb0d81108f531b0ef3eb6e63359555/formal/Audit.lean}{Dependency audit and kernel replay}. \href{https://github.com/btq-ag/btq-core/pull/377}{Review record \#377}.\par
+\noindent[3]\enspace The Lean Language Reference. \href{https://lean-lang.org/doc/reference/latest/Elaboration-and-Compilation/}{Elaboration and compilation} and \href{https://lean-lang.org/doc/reference/latest/Axioms/}{Axioms}. \href{https://github.com/leanprover/lean4/tree/v4.19.0}{Lean 4.19.0 source}.\par
+
+}
+\end{document}
