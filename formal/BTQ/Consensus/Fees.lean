@@ -122,10 +122,141 @@ theorem fixtures :
     accepts 10 [⟨[7], [5]⟩] [6, 6] = true ∧
     accepts 10 [⟨[7], [5]⟩] [13] = false := by decide
 
+/-- Prove the signed add and subtract agree with the mathematical
+    operations at every call site with range-checked operands. -/
+theorem word_arithmetic {x y : Int} (hx : inRange x = true) (hy : inRange y = true) :
+    ((BitVec.ofInt 64 x) + (BitVec.ofInt 64 y)).toInt = x + y ∧
+    ((BitVec.ofInt 64 x) - (BitVec.ofInt 64 y)).toInt = x - y := by
+  simp only [inRange, decide_eq_true_eq, maximum] at hx hy
+  have ex : (BitVec.ofInt 64 x).toInt = x := by
+    rw [BitVec.toInt_ofInt]
+    exact Int.bmod_eq_self_of_le (by omega) (by omega)
+  have ey : (BitVec.ofInt 64 y).toInt = y := by
+    rw [BitVec.toInt_ofInt]
+    exact Int.bmod_eq_self_of_le (by omega) (by omega)
+  rw [BitVec.toInt_add, BitVec.toInt_sub, ex, ey]
+  constructor <;> exact Int.bmod_eq_self_of_le (by omega) (by omega)
+
+/-- Check and accumulate one transaction at a time, stopping on failure.
+    The accumulator is the signed reading of the last machine addition. -/
+def collect (a : Int) : List Tx → Option Int
+  | [] => some a
+  | t :: ts =>
+    if valid t then
+      let b := (BitVec.ofInt 64 a + BitVec.ofInt 64 (fee t)).toInt
+      if inRange b then collect b ts else none
+    else none
+
+theorem collect_eq (xs : List Tx) (a : Int) (ha : inRange a = true) :
+    collect a xs =
+      if xs.all valid && amounts a (xs.map fee) then some (a + fees xs) else none := by
+  induction xs generalizing a with
+  | nil => simp [collect, amounts, fees]
+  | cons t ts ih =>
+    by_cases ht : valid t = true
+    · have hf := (transaction ht).2.1
+      rw [collect, if_pos ht, (word_arithmetic ha hf).1]
+      by_cases hb : inRange (a + fee t) = true
+      · simp only [hb, if_true, ih _ hb, List.all_cons, ht, Bool.true_and, List.map_cons,
+          amounts, hf, fees, List.sum_cons, Int.add_assoc]
+      · simp [hb, ht, amounts]
+    · simp [collect, ht]
+
+def machineAccepts (s : Int) (xs : List Tx) (cb : List Int) : Bool :=
+  match collect 0 xs with
+  | none => false
+  | some f => amounts 0 cb &&
+      decide (cb.sum ≤ (BitVec.ofInt 64 f + BitVec.ofInt 64 s).toInt)
+
+theorem machine_iff (s : Int) (hs : inRange s = true) (xs : List Tx) (cb : List Int) :
+    machineAccepts s xs cb = true ↔ accepts s xs cb = true := by
+  rw [machineAccepts, collect_eq _ _ (by decide)]
+  by_cases h : (xs.all valid && amounts 0 (xs.map fee)) = true
+  · have hf : inRange (fees xs) = true := (totals (Bool.and_eq_true _ _ |>.mp h).2).2
+    rw [if_pos h, Int.zero_add]
+    simp only [ (word_arithmetic hf hs).1, Bool.and_eq_true,
+      decide_eq_true_eq, reward_iff, ready]
+    simp only [Bool.and_eq_true] at h
+    rw [and_iff_right h, Int.add_comm s]
+  · rw [if_neg h, reward_iff]
+    simp only [ready, Bool.and_eq_true] at *
+    simp_all
+
+theorem net_iff (s : Int) (xs : List Tx) (cb : List Int)
+    (ok : ready xs cb = true) :
+    accepts s xs cb = true ↔ cb.sum + sumOut xs - sumIn xs ≤ s := by
+  have validAll := ok
+  simp only [ready, Bool.and_eq_true] at validAll
+  have hc := conservation xs validAll.1.1
+  rw [reward_iff, and_iff_right ok]
+  omega
+
+/-- Sum at the same signed width as CAmount. A rejected operand never
+    enters the recursive call. For inputs, the C++ pre-addition also needs
+    a bounded coin value, addressed separately below. -/
+def countWord (a : BitVec 64) : List Int → Option (BitVec 64)
+  | [] => some a
+  | x :: xs =>
+    let b := a + BitVec.ofInt 64 x
+    if inRange x && inRange b.toInt then countWord b xs else none
+
+theorem count_exact (xs : List Int) (a : BitVec 64) (h : inRange a.toInt = true) :
+    (countWord a xs).map BitVec.toInt =
+      if amounts a.toInt xs then some (a.toInt + xs.sum) else none := by
+  induction xs generalizing a with
+  | nil => simp [countWord, amounts]
+  | cons x xs ih =>
+    by_cases hx : inRange x = true
+    · have plus := (word_arithmetic h hx).1
+      rw [BitVec.ofInt_toInt] at plus
+      by_cases hb : inRange (a.toInt + x) = true
+      · have next := ih (a + BitVec.ofInt 64 x) (by rw [plus]; exact hb)
+        simp only [countWord, hx, Bool.true_and, plus, hb, if_true, next, amounts,
+          List.sum_cons, Int.add_assoc]
+      · simp [countWord, hx, plus, hb, amounts]
+    · simp [countWord, hx, amounts]
+
+theorem input_add_safe (a x : Int) (ha : inRange a = true)
+    (hx : -(2^63 : Int) ≤ x ∧ x < 2^63 - maximum) :
+    fits (a + x) ∧ (BitVec.ofInt 64 a + BitVec.ofInt 64 x).toInt = a + x := by
+  simp only [inRange, decide_eq_true_eq, maximum] at ha hx
+  constructor
+  · unfold fits; omega
+  · rw [BitVec.toInt_add, BitVec.toInt_ofInt, BitVec.toInt_ofInt,
+        Int.bmod_eq_self_of_le (n := a) (by omega) (by omega),
+        Int.bmod_eq_self_of_le (n := x) (by omega) (by omega),
+        Int.bmod_eq_self_of_le (by omega) (by omega)]
+
+def transactionWord (t : Tx) : Option Int := do
+  let o ← (countWord 0 t.outputs).map BitVec.toInt
+  let i ← (countWord 0 t.inputs).map BitVec.toInt
+  if i < o then none else
+    let f := (BitVec.ofInt 64 i - BitVec.ofInt 64 o).toInt
+    if inRange f then some f else none
+
+theorem transaction_word (t : Tx) :
+    transactionWord t = if valid t then some (fee t) else none := by
+  unfold transactionWord
+  rw [count_exact _ _ (by decide), count_exact _ _ (by decide)]
+  simp only [show (0 : BitVec 64).toInt = 0 by decide, Int.zero_add]
+  by_cases ho : amounts 0 t.outputs = true
+  · by_cases hi : amounts 0 t.inputs = true
+    · have sub := (word_arithmetic (totals hi).2 (totals ho).2).2
+      by_cases h : t.inputs.sum < t.outputs.sum
+      · simp [ho, hi, h, valid, show ¬t.inputs.sum ≥ t.outputs.sum by omega]
+      · simp [ho, hi, h, valid, show t.inputs.sum ≥ t.outputs.sum by omega, sub, fee, -BitVec.toInt_sub]
+    · simp [ho, hi, valid]
+  · simp [ho, valid]
+
 end BTQ.Fees
 
--- Pin the advertised conclusion separately from the model definitions.
+-- Independently state the public contract with literal parameters.
 example (s : Int) (xs : List BTQ.Fees.Tx) (cb : List Int)
     (hs : BTQ.Fees.inRange s = true) (h : BTQ.Fees.accepts s xs cb = true) :
     cb.sum + BTQ.Fees.sumOut xs - BTQ.Fees.sumIn xs ≤ s :=
   (BTQ.Fees.block hs h).2.2.2.2
+
+open BTQ.Fees in
+example (s : Int) (xs : List Tx) (cb : List Int) (hs : inRange s = true) (h : ready xs cb = true) :
+    machineAccepts s xs cb = true ↔ cb.sum + sumOut xs - sumIn xs ≤ s := by
+  rw [machine_iff s hs, net_iff s xs cb h]
