@@ -1,0 +1,133 @@
+% Standalone source. Build with tectonic or two passes of XeLaTeX.
+\documentclass[12pt,a4paper]{article}
+\usepackage[margin=25mm,top=26mm,bottom=26mm,headheight=16pt,headsep=15pt,footskip=28pt]{geometry}
+\usepackage{amsmath,booktabs,tabularx,xcolor}
+\usepackage[unicode,colorlinks=true]{hyperref}
+\definecolor{ink}{HTML}{142E40}
+\definecolor{teal}{HTML}{006C61}
+\definecolor{soft}{HTML}{486375}
+\definecolor{mist}{HTML}{EDF5F4}
+\definecolor{line}{HTML}{A8C2C5}
+\hypersetup{linkcolor=teal,citecolor=teal,urlcolor=teal,
+ pdftitle={Fee conservation and the exact block reward bound in BTQ Core},pdfsubject={BTQ Core formal verification. Technical preprint 07.},
+ pdfkeywords={Lean 4, BTQ Core, consensus, formal verification, monetary conservation, coinbase, signed arithmetic, fees}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.7pt plus 0.4pt minus 0.4pt}
+\setlength{\emergencystretch}{1.4em}
+\setlength{\abovedisplayskip}{7pt}
+\setlength{\belowdisplayskip}{7pt}
+\renewcommand{\arraystretch}{1.18}
+\renewcommand{\baselinestretch}{1.14}
+\raggedbottom
+\makeatletter
+\def\ps@btq{\def\@oddhead{\vbox{\hbox to\textwidth{\footnotesize\ttfamily\color{teal}BTQ CORE\quad/\quad FORMAL VERIFICATION\hfil\color{soft}TECHNICAL PREPRINT\quad 07}\vskip5pt\color{line}\hrule height.5pt}}
+\def\@oddfoot{\vbox{\color{line}\hrule height.45pt\vskip6pt\hbox to\textwidth{\footnotesize\color{soft}Fee conservation and the reward bound\hfil 29 December 2026\quad\textbar\quad\thepage}}}
+\let\@evenhead\@oddhead\let\@evenfoot\@oddfoot}
+\renewcommand\section{\@startsection{section}{1}{0pt}{-12pt plus -2pt minus -2pt}{4pt}{\color{ink}\fontsize{15}{17}\selectfont\bfseries}}
+\makeatother
+\pagestyle{btq}
+\newcommand{\lead}[1]{\par\textbf{\color{teal}#1}\enspace}
+\newcommand{\thm}[1]{\textcolor{teal}{\texttt{\small\detokenize{#1}}}}
+\newcommand{\id}[1]{\texttt{\small\detokenize{#1}}}
+\newcommand{\result}[2]{\par\smallskip\noindent\begingroup\setlength{\fboxsep}{10pt}\colorbox{mist}{\parbox{\dimexpr\linewidth-2\fboxsep}{\textbf{\color{teal}#1.}\enspace#2}}\endgroup\par\smallskip}
+\newcommand{\source}[2]{\href{https://github.com/btq-ag/btq-core/blob/34cc39dfd55702d0e847981f4f2ceed9167c9e11/#1}{#2}}
+\newcommand{\floor}[1]{\left\lfloor #1\right\rfloor}
+\newcommand{\headrow}[1]{\textbf{\color{teal}#1}}
+\newcommand{\smallcapline}[1]{\par\smallskip{\color{soft}\small #1\par}}
+\newcommand{\key}[1]{\textcolor{teal}{\textbf{#1}}}
+\begin{document}
+\color{ink}
+{\raggedright\fontsize{25}{28}\selectfont\bfseries Fee conservation and the exact\\block reward bound in BTQ Core\par}
+\vspace{2pt}
+{\color{teal}\small\ttfamily BTQ-304\quad/\quad LEAN 4.19.0\quad/\quad 15 NAMED THEOREMS\par}
+\vspace{3pt}
+{\small\lead{Abstract.}A block can pay its creator both a scheduled subsidy and fees. Adding fees to the reward ceiling might appear to increase the maximum net output. We prove that, once independent range and transaction checks pass, the reward test is equivalent to a bound on total output minus total non-coinbase input. An executable refinement tracks signed 64-bit sums, subtraction and the order in which the node validates them. We distinguish the safety of adding valid amounts from the precondition needed when an input is added before its range is checked.\par}
+\vspace{5pt}
+{\color{line}\hrule height.45pt}
+\section{Amounts and the order of validation}
+Let $M=2\,100\,000\,000\,000\,000$ satoshis, and write $R(x)$ for $0\le x\le M$. For an ordered list $X$ of integers define $A(a,X)$ recursively. The empty list passes. On head $x$ the test requires $R(x)$, $R(a+x)$ and the recursive test beginning at $a+x$.
+
+For each non-coinbase transaction $i$, let $I_i$ and $O_i$ be the sums of its supplied input and output amounts. Check both lists starting at zero, require $I_i\ge O_i$, form $f_i=I_i-O_i$ and check $R(f_i)$. The separate amount checks follow the portions of the validator in [1].
+
+\result{Theorem 1 (transaction accounting)}{Each successful transaction satisfies
+\[
+ I_i=O_i+f_i,\qquad 0\le f_i\le M.
+\]
+Every prefix of both checked amount lists has sum in $[0,M]$.}
+
+Checking only the final sum would be insufficient for a general integer list. For example, $[M,1,-1]$ sums to $M$ but exceeds the bound at its second element. The third element also violates the individual amount check.
+\newpage
+\section{A loop invariant and a cancellation law}
+\lead{Proof of Theorem 1.}Strengthen the claim to an arbitrary initial amount $a$ in range. The empty prefix has sum $a$. If the prefix is nonempty, write it as the first element $x$ followed by a prefix of the tail. The check requires $a+x$ in range, so induction applies with this new starting amount. Associativity proves the original prefix claim. This yields \thm{amounts_safe} and \thm{totals}. The fee equation then follows by integer subtraction in \thm{transaction}.
+
+Let $F=\sum_i f_i$, $C$ be the sum of coinbase outputs and $s$ be the scheduled subsidy. The predicate \thm{ready} requires all individual transactions to pass, all fee prefixes to pass the amount loop and the coinbase output list to pass its amount loop. This treats the coinbase separately and excludes it from the fee calculation.
+
+\result{Theorem 2 (exact block condition)}{Under \thm{ready}, the reward comparison is equivalent to
+\[
+ C+\sum_i O_i-\sum_i I_i\le s .
+\]
+For a successful block, $F$ and every prefix of its accumulation are in range.}
+
+\lead{Proof.}Adding the equations of Theorem 1 by induction gives
+\[
+ \sum_i I_i=\sum_i O_i+F .
+\]
+The reward comparison accepts precisely when $C\le F+s$. Substitution eliminates $F$ in both directions. These are \thm{conservation}, \thm{reward_iff} and \thm{net_iff}. The proof of \thm{block} obtains the fee prefix bounds from the same loop invariant.
+
+The sums across all transactions in this equation are mathematical integers. The implementation can check the rule without forming the two large aggregate sums. It accumulates fees and computes a single reward threshold.
+
+\lead{An exact consequence.}For any accepted collection of source amounts, increasing the coinbase claim by one increases net creation by one. Under the independent checks the available slack is exactly $s+F-C$. A one-unit overclaim fails even when the proposed claim is far below the global amount bound.
+\newpage
+\section{The signed accumulator}
+With signed 64-bit amounts, a numerical argument must cover every operation up to and including the first rejection. The range test on a result cannot by itself justify the operation that produced it.
+
+\lead{Valid operands.}For $x,y\in[0,M]$ we have
+\[
+ -M\le x-y\le M,\qquad 0\le x+y\le 2M<2^{63}.
+\]
+The theorem \thm{word_arithmetic} interprets the bit-vector operations back as signed integers. \thm{count_exact} identifies the optional result of the running sum. \thm{transaction_word} combines the two sums, the comparison and the subtraction into a single function returning a fee or failure.
+
+\result{Input precondition}{Before the input range test, Core evaluates the addition. With running amount $a\in[0,M]$, it suffices that the stored operand satisfy $-2^{63}\le x<2^{63}-M$. Then the signed addition is exact, even if the subsequent amount check rejects.}
+
+Indeed $a+x\ge-2^{63}$ since $a\ge0$, while $a+x<2^{63}$ since $a\le M$. This proves \thm{input_add_safe}. Any valid source coin satisfies the condition. No defined signed-addition behavior is inferred for arbitrary corrupt database contents.
+
+\lead{Interleaving.}The fee loop can stop as soon as a transaction fails or the running sum exceeds $M$. Induction proves that a successful traversal has the same result as checking the transactions and fee prefixes in two pure passes. This is \thm{collect_eq}. Since $F$ and $s$ are in range, adding them is exact even if $F+s>M$. The result \thm{machine_iff} links the final word comparison to Theorem 2.
+\section{Comparison with compiled BTQ Core}
+For two inputs and two outputs, we compared the decision and returned fee of \id{CheckTransaction} followed by \id{CheckTxInputs}. Three positions have seven possible values each and the last has five. The grid includes negative outputs, individual and aggregate limits, and one-unit deficits.
+\smallcapline{The \href{https://github.com/btq-ag/btq-core/blob/a9ac352e967a7c23cef172e811f6bb58fecd33f4/formal/compare/Fees.cpp}{C++ fixture} and \href{https://github.com/btq-ag/btq-core/blob/a9ac352e967a7c23cef172e811f6bb58fecd33f4/formal/compare/Fees.lean}{Lean evaluator} agreed on 1\,715 rows. These finite observations test the translation. The proofs quantify over the specified model inputs. After a native test build, run \id{python3 formal/compare.py Fees}.}
+\newpage
+\renewcommand{\baselinestretch}{1.08}\normalsize
+\section{Separating a fee from new value}
+\begin{tabularx}{\linewidth}{@{}Xrrr@{}}
+\toprule
+\headrow{Checked amounts} & \headrow{Subsidy} & \headrow{Claim} & \headrow{Result}\\
+\midrule
+Inputs 7, outputs 5 & 10 & 11 & Pass\\
+Inputs 7, outputs 5 & 10 & $6+6$ & Pass\\
+Inputs 7, outputs 5 & 10 & 13 & Reject\\
+Fee list $[M-1,1]$ & 0 & $M$ & Pass\\
+Fee list $[M,1]$ & 0 & 1 & Reject\\
+\bottomrule
+\end{tabularx}
+\smallcapline{Table 1. In the final row the fee loop fails before the size of the claim matters.}
+
+The Lean fixtures also cover zero fees and spending one unit more than the inputs provide. The block functional tests passed locally. The pairing of inputs with actual coins, distinctness and eligibility are assumptions at this interface. The separate ledger supplement discharges these for its own state model.
+\section{Reproduction and evidence}
+The executable model is in \href{https://github.com/btq-ag/btq-core/blob/a9ac352e967a7c23cef172e811f6bb58fecd33f4/formal/BTQ/Consensus/Fees.lean}{\id{BTQ.Consensus.Fees}}.
+From a local clone of \href{https://github.com/btq-ag/btq-core}{btq-core}, use the pinned proof revision in a separate worktree.
+With Python 3 and Lean 4.19.0 available, run
+\begin{flushleft}
+\small\ttfamily
+git fetch origin a9ac352e967a7c23cef172e811f6bb58fecd33f4\\
+git worktree add -{}-detach ../btq-304 FETCH\_HEAD\\
+cd ../btq-304 \&\& python3 formal/check.py
+\end{flushleft}
+{\small All 15 named theorems in this module passed the audit. It rejects local axioms, checks dependencies against \id{propext}, \id{Quot.sound} and \id{Classical.choice}, and replays the safe, total declarations over \id{Std} in a fresh environment using the same Lean kernel. Source checks compare selected C++ fragments. They cannot establish end-to-end equivalence between a manual model and compiled code.\par}
+\section*{References and artifacts}
+{\small\setlength{\parskip}{3pt}
+\noindent[1]\enspace BTQ Core, revision \href{https://github.com/btq-ag/btq-core/tree/34cc39dfd55702d0e847981f4f2ceed9167c9e11}{\id{34cc39d}}. \source{src/consensus/amount.h\#L12-L27}{Amount range}, \source{src/consensus/tx_check.cpp\#L18-L35}{outputs}, \source{src/consensus/tx_verify.cpp\#L196-L218}{inputs and fees}, \source{src/validation.cpp\#L2391-L2415}{fee loop}, \source{src/validation.cpp\#L2470-L2474}{reward comparison} and \source{test/functional/feature_block.py\#L815-L821}{overspend test}.\par
+\noindent[2]\enspace BTQ Core, \href{https://github.com/btq-ag/btq-core/tree/a9ac352e967a7c23cef172e811f6bb58fecd33f4/formal}{formal artifact \id{a9ac352e96}}. \href{https://github.com/btq-ag/btq-core/blob/a9ac352e967a7c23cef172e811f6bb58fecd33f4/formal/Audit.lean}{Dependency audit and kernel replay}. \href{https://github.com/btq-ag/btq-core/pull/378}{Review record \#378}.\par
+\noindent[3]\enspace The Lean Language Reference. \href{https://lean-lang.org/doc/reference/latest/Elaboration-and-Compilation/}{Elaboration and compilation} and \href{https://lean-lang.org/doc/reference/latest/Axioms/}{Axioms}. \href{https://github.com/leanprover/lean4/tree/v4.19.0}{Lean 4.19.0 source}.\par
+
+}
+\end{document}

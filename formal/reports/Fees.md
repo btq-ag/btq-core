@@ -1,6 +1,6 @@
 # BTQ-304 · Fee conservation and the reward cap
 
-[Lean source](../BTQ/Consensus/Fees.lean) · [Build and audit instructions](../README.md)
+[LaTeX preprint](BTQ-304-fees.tex) · [Lean source](../BTQ/Consensus/Fees.lean) · [Build and audit instructions](../README.md)
 
 A successful non-genesis block can create at most its subsidy in net output value. Underclaims are allowed. The subsidy is an input in [0, MAX_MONEY]. The coinbase is separate from the list of ordinary transactions.
 
@@ -19,3 +19,5 @@ Run `python3 test/functional/feature_block.py` for [overspending](../../test/fun
 `CheckTransaction` and `Consensus::CheckTxInputs` validate two-input, two-output transactions. Cases cover negative outputs, totals at and above MAX_MONEY, and a one-satoshi deficit. The observable is the decision and the fee on success. The aggregate block reward equation is checked in Lean and covered separately by the node suites.
 
 Run `python3 formal/compare.py Fees` after building the test binary. See the [C++ cases](../compare/Fees.cpp), [Lean cases](../compare/Fees.lean), and [recorded transcript digest](../checks/Fees.json).
+
+Build the standalone preprint with `tectonic formal/reports/BTQ-304-fees.tex`. The proof links refer to the preceding checked revision.
