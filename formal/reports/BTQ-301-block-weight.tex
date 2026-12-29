@@ -1,0 +1,135 @@
+% Standalone source. Build with tectonic or two passes of XeLaTeX.
+\documentclass[12pt,a4paper]{article}
+\usepackage[margin=25mm,top=26mm,bottom=26mm,headheight=16pt,headsep=15pt,footskip=28pt]{geometry}
+\usepackage{amsmath,booktabs,tabularx,xcolor}
+\usepackage[unicode,colorlinks=true]{hyperref}
+\definecolor{ink}{HTML}{142E40}
+\definecolor{teal}{HTML}{006C61}
+\definecolor{soft}{HTML}{486375}
+\definecolor{mist}{HTML}{EDF5F4}
+\definecolor{line}{HTML}{A8C2C5}
+\hypersetup{linkcolor=teal,citecolor=teal,urlcolor=teal,
+ pdftitle={A sharp witness budget for BTQ block validation},pdfsubject={BTQ Core formal verification. Technical preprint 04.},
+ pdfkeywords={Lean 4, BTQ Core, consensus, formal verification, witness discount, block weight, bit vectors}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.7pt plus 0.4pt minus 0.4pt}
+\setlength{\emergencystretch}{1.4em}
+\setlength{\abovedisplayskip}{7pt}
+\setlength{\belowdisplayskip}{7pt}
+\renewcommand{\arraystretch}{1.18}
+\renewcommand{\baselinestretch}{1.14}
+\raggedbottom
+\makeatletter
+\def\ps@btq{\def\@oddhead{\vbox{\hbox to\textwidth{\footnotesize\ttfamily\color{teal}BTQ CORE\quad/\quad FORMAL VERIFICATION\hfil\color{soft}TECHNICAL PREPRINT\quad 04}\vskip5pt\color{line}\hrule height.5pt}}
+\def\@oddfoot{\vbox{\color{line}\hrule height.45pt\vskip6pt\hbox to\textwidth{\footnotesize\color{soft}A sharp witness budget\hfil 29 December 2026\quad\textbar\quad\thepage}}}
+\let\@evenhead\@oddhead\let\@evenfoot\@oddfoot}
+\renewcommand\section{\@startsection{section}{1}{0pt}{-12pt plus -2pt minus -2pt}{4pt}{\color{ink}\fontsize{15}{17}\selectfont\bfseries}}
+\makeatother
+\pagestyle{btq}
+\newcommand{\lead}[1]{\par\textbf{\color{teal}#1}\enspace}
+\newcommand{\thm}[1]{\textcolor{teal}{\texttt{\small\detokenize{#1}}}}
+\newcommand{\id}[1]{\texttt{\small\detokenize{#1}}}
+\newcommand{\result}[2]{\par\smallskip\noindent\begingroup\setlength{\fboxsep}{10pt}\colorbox{mist}{\parbox{\dimexpr\linewidth-2\fboxsep}{\textbf{\color{teal}#1.}\enspace#2}}\endgroup\par\smallskip}
+\newcommand{\source}[2]{\href{https://github.com/btq-ag/btq-core/blob/34cc39dfd55702d0e847981f4f2ceed9167c9e11/#1}{#2}}
+\newcommand{\floor}[1]{\left\lfloor #1\right\rfloor}
+\newcommand{\headrow}[1]{\textbf{\color{teal}#1}}
+\newcommand{\smallcapline}[1]{\par\smallskip{\color{soft}\small #1\par}}
+\newcommand{\key}[1]{\textcolor{teal}{\textbf{#1}}}
+\begin{document}
+\color{ink}
+{\raggedright\fontsize{25}{28}\selectfont\bfseries A sharp witness budget for\\BTQ block validation\par}
+\vspace{2pt}
+{\color{teal}\small\ttfamily BTQ-301\quad/\quad LEAN 4.19.0\quad/\quad 21 NAMED THEOREMS\par}
+\vspace{3pt}
+{\small\lead{Abstract.}BTQ Core rejects large stripped encodings before checking the weight of a block with its witness attached. Could that early filter discard an otherwise affordable encoding? We characterize the accepted size pairs, prove that the early size comparison is redundant once the final budget holds, and give a counterexample to the converse. A second result lifts the arithmetic to unsigned words of width at least 32 and a signed 64-bit return. We also derive the two lengths from the input and output fields and prove when the transaction-count check follows.\par}
+\vspace{5pt}
+{\color{line}\hrule height.45pt}
+\section{Two measurements of one block}
+Let $S$ denote the stripped byte count, $T$ the full count and $E=T-S$ the extra bytes. Assume $S\le T$. The extra bytes include framing as well as witness payloads. The two serializations share a prefix of length $P$ comprising the header and encoded transaction count.
+
+Write $b_i$ for the base length of transaction $i$. If its witness encoding is present, let $e_i$ equal the sum of its encoded input-stack lengths plus two marker and flag bytes. Otherwise $e_i=0$. The length abstraction gives
+\[
+  S=P+\sum_i b_i,\qquad T=P+\sum_i(b_i+e_i).
+\]
+This mirrors the two serialization modes [1]. The separation follows the witness accounting idea of BIP 141 [4], with BTQ-specific constants. In the reviewed implementation the weight multiplier is 16 and the limit $L$ is $8\,000\,000$.
+
+\result{Theorem 1 (exact frontier)}{For every ordered pair of lengths, the final comparison $15S+T\le L$ is equivalent to
+\[
+ S\le 500\,000 \quad\text{and}\quad E\le L-16S.
+\]
+The same condition characterizes the conjunction of that final comparison and the preliminary comparison $16S\le L$.}
+
+An additional stripped byte also raises the full length by one. It costs sixteen units. Increasing $T$ alone by one costs a single unit.
+\newpage
+\section{From lengths to inequalities}
+\lead{Proof of Theorem 1.}Induction on the transaction list gives $T=S+\sum_i e_i$ in \thm{serialization}. The identity $15S+T=16S+E$ then follows from $T\ge S$. Since $E\ge0$, any passing pair has $16S\le L$. Dividing by sixteen gives $S\le500\,000$. Subtracting $16S$ yields the remaining budget. Reversing this argument establishes sufficiency.
+
+The first conjunct is essential for the Lean statement. Subtraction on natural numbers truncates at zero, so checking only $E\le L-16S$ could admit an overlarge stripped block when $E=0$. The lemmas \thm{final_iff} and \thm{both_iff} retain that guard.
+
+\lead{Sharpness.}Fix $S\le500\,000$ and choose $T=S+(L-16S)$. This gives equality. Raising $T$ by one violates the final bound and leaves the early term unchanged. The result \thm{frontier} is a statement about lengths. It does not assert that a consensus-valid block realizes every pair on this line.
+
+\section{The finite-width calculation}
+\result{Theorem 2 (machine comparison)}{At unsigned width $n\ge32$, suppose $S\le T<2^{28}$. Both word comparisons pass exactly at the frontier or below it. In the direction from budget compliance to passing the comparisons, the extra hypothesis $T<2^{28}$ is unnecessary.}
+
+\lead{Proof.}The upper bound $16T<2^{32}\le2^n$ dominates both $16S$ and $15S+T$, including the intermediate products. Thus the word conversions and operations preserve their natural values. The final weight is below $2^{32}$, so conversion to a signed 64-bit word preserves its sign and magnitude. This is the content of \thm{exact_words} and \thm{machine_iff}.
+
+For the last assertion, budget compliance already gives $T\le15S+T\le L<2^{28}$. Applying the machine result proves \thm{no_false_rejection}. Finally \thm{block_iff} composes the serialization identity with the two comparisons.
+
+\lead{A limitation of length pairs.}The inequality $S\le T$ alone imposes no lower bound on the number of bytes per transaction. A separate argument from the fields is needed to justify the count test on the actual vector.
+\newpage
+\section{Deriving lengths from transaction fields}
+Let $C(n)$ be the byte count of the \id{CompactSize} encoding of $n$. At $n=253$, $65\,536$ and $2^{32}$, it increases from one to three, five and nine bytes, respectively. Write $B(n)=C(n)+n$. An input with unlocking script length $s$ costs $40+B(s)$ before witness data. An output with script length $u$ costs $8+B(u)$.
+
+For a transaction with $m$ inputs and $r$ outputs, the fixed encoding has size
+\[
+ 8+C(m)+\sum_i(40+B(s_i))+C(r)+\sum_j(8+B(u_j)).
+\]
+An input stack with $k$ elements of lengths $a_j$ contributes $C(k)+\sum_j B(a_j)$. When at least one input has a nonempty stack, the full encoding adds two framing bytes and every input's stack count. An empty stack and a stack with one empty element therefore have different sizes.
+
+\lead{Proof.}\thm{enabled_iff} identifies the condition for adding witness data. Case analysis on this condition proves \thm{field_sizes}. Substitution into the list sum yields \thm{stream_eq}. For a block with $N$ transactions,
+\[
+ S\ge 80+1+10N.
+\]
+Each transaction has eight fixed bytes and two count fields even if both lists are empty. The inequality is intentionally conservative.
+
+\result{Theorem 3 (combined size test)}{Let $n\ge32$. If the full block is contained in a single message of at most $9\,000\,000$ bytes, the three preliminary conditions and the signed final test together are equivalent to $N>0$ and $15S+T\le L$.}
+
+The message bound gives $T<2^{28}$. The count estimate gives $N\le S$, so $16N$ also fits. This proves \thm{wire_checks}. In reverse, \thm{valid_size} starts from the budget and nonemptiness alone.
+\section{Comparison with compiled BTQ Core}
+Nine output lengths, four input counts and nine witness shapes give $9\cdot4\cdot9=324$ blocks. We compared actual stripped and full stream sizes and \id{GetBlockWeight}. Cases include empty items, CompactSize transitions, and a three-item stack of $7\,233$ bytes. These are serialization fixtures.
+\smallcapline{The \href{https://github.com/btq-ag/btq-core/blob/76112e432827b2419d6e6eb5c978a96a6729a3ab/formal/compare/BlockLayout.cpp}{C++ fixture} and \href{https://github.com/btq-ag/btq-core/blob/76112e432827b2419d6e6eb5c978a96a6729a3ab/formal/compare/BlockLayout.lean}{Lean evaluator} agreed on 324 rows. These finite observations test the translation. The proofs quantify over the specified model inputs. After a native test build, run \id{python3 formal/compare.py BlockLayout}.}
+\newpage
+\renewcommand{\baselinestretch}{1.08}\normalsize
+\section{A one-byte counterexample}
+\begin{tabularx}{\linewidth}{@{}rrrrX@{}}
+\toprule
+\headrow{Stripped} & \headrow{Full} & \headrow{Extra} & \headrow{Weight} & \headrow{Size decisions}\\
+\midrule
+500\,000 & 500\,000 & 0 & 8\,000\,000 & Both pass\\
+500\,001 & 500\,001 & 0 & 8\,000\,016 & Both fail\\
+499\,999 & 500\,015 & 16 & 8\,000\,000 & Both pass\\
+499\,999 & 500\,016 & 17 & 8\,000\,001 & Early only\\
+\bottomrule
+\end{tabularx}
+\smallcapline{Table 1. The four checked pairs in \thm{fixtures} and the C++ serialization test [1]. Each decision is evaluated independently.}
+
+All four cases in \id{validation_block_tests} and both functional scripts \id{feature_block.py} and \id{p2p_segwit.py} passed locally. The last row disproves sufficiency of the early check. The field model also checks nonemptiness and transaction count. It leaves byte contents, the serializer implementation and all other block validity rules outside its claims.
+\section{Reproduction and evidence}
+The executable model is in \href{https://github.com/btq-ag/btq-core/blob/76112e432827b2419d6e6eb5c978a96a6729a3ab/formal/BTQ/Consensus/BlockLayout.lean}{\id{BTQ.Consensus.BlockLayout}} and its imported \href{https://github.com/btq-ag/btq-core/blob/76112e432827b2419d6e6eb5c978a96a6729a3ab/formal/BTQ/Consensus/BlockWeight.lean}{\id{BlockWeight}}.
+From a local clone of \href{https://github.com/btq-ag/btq-core}{btq-core}, use the pinned proof revision in a separate worktree.
+With Python 3 and Lean 4.19.0 available, run
+\begin{flushleft}
+\small\ttfamily
+git fetch origin 76112e432827b2419d6e6eb5c978a96a6729a3ab\\
+git worktree add -{}-detach ../btq-301 FETCH\_HEAD\\
+cd ../btq-301 \&\& python3 formal/check.py
+\end{flushleft}
+{\small All 21 named theorems across both modules passed the audit. It rejects local axioms, checks dependencies against \id{propext}, \id{Quot.sound} and \id{Classical.choice}, and replays the safe, total declarations over \id{Std} in a fresh environment using the same Lean kernel. Source checks compare selected C++ fragments. They cannot establish end-to-end equivalence between a manual model and compiled code.\par}
+\section*{References and artifacts}
+{\small\setlength{\parskip}{3pt}
+\noindent[1]\enspace BTQ Core, revision \href{https://github.com/btq-ag/btq-core/tree/34cc39dfd55702d0e847981f4f2ceed9167c9e11}{\id{34cc39d}}. \source{src/consensus/validation.h\#L144-L155}{Weight calculation}, \source{src/validation.cpp\#L3712-L3718}{early filter}, \source{src/validation.cpp\#L3941-L3943}{final check}, \source{src/test/validation_block_tests.cpp\#L328-L361}{serialization tests}, \source{src/primitives/transaction.h\#L254-L282}{field encoding}, \source{src/serialize.h\#L319-L351}{CompactSize} and \source{src/net.h\#L69-L81}{message limit}.\par
+\noindent[2]\enspace BTQ Core, \href{https://github.com/btq-ag/btq-core/tree/76112e432827b2419d6e6eb5c978a96a6729a3ab/formal}{formal artifact \id{76112e4328}}. \href{https://github.com/btq-ag/btq-core/blob/76112e432827b2419d6e6eb5c978a96a6729a3ab/formal/Audit.lean}{Dependency audit and kernel replay}. \href{https://github.com/btq-ag/btq-core/pull/368}{Original proof \#368}.\par
+\noindent[3]\enspace The Lean Language Reference. \href{https://lean-lang.org/doc/reference/latest/Elaboration-and-Compilation/}{Elaboration and compilation} and \href{https://lean-lang.org/doc/reference/latest/Axioms/}{Axioms}. \href{https://github.com/leanprover/lean4/tree/v4.19.0}{Lean 4.19.0 source}.\par
+\noindent[4]\enspace BIP 141. \href{https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki}{Segregated Witness (Consensus layer)}. The BTQ parameters differ.\par
+}
+\end{document}

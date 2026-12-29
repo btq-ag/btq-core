@@ -1,0 +1,43 @@
+{
+  "source": {
+    "net.h": [
+      "static const unsigned int MAX_PROTOCOL_MESSAGE_LENGTH = MAX_BLOCK_SERIALIZED_SIZE + 1 * 1000 * 1000;"
+    ],
+    "consensus/consensus.h": [
+      "static const unsigned int MAX_BLOCK_SERIALIZED_SIZE = 8000000;"
+    ],
+    "serialize.h": [
+      "if (nSize < 253) return sizeof(unsigned char);",
+      "else if (nSize <= std::numeric_limits<uint16_t>::max()) return sizeof(unsigned char) + sizeof(uint16_t);",
+      "else if (nSize <= std::numeric_limits<unsigned int>::max()) return sizeof(unsigned char) + sizeof(unsigned int);",
+      "else return sizeof(unsigned char) + sizeof(uint64_t);"
+    ],
+    "primitives/block.h": [
+      "READWRITE(obj.nVersion, obj.hashPrevBlock, obj.hashMerkleRoot, obj.nTime, obj.nBits, obj.nNonce);",
+      "READWRITE(AsBase<CBlockHeader>(obj), obj.vtx);"
+    ],
+    "primitives/transaction.h": [
+      "READWRITE(obj.hash, obj.n);",
+      "READWRITE(obj.prevout, obj.scriptSig, obj.nSequence);",
+      "READWRITE(obj.nValue, obj.scriptPubKey);",
+      "if (tx.HasWitness()) { flags |= 1; }",
+      "std::vector<CTxIn> vinDummy; s << vinDummy; s << flags;",
+      "s << tx.vin; s << tx.vout; if (flags & 1) { for (size_t i = 0; i < tx.vin.size(); i++) { s << tx.vin[i].scriptWitness.stack; } } s << tx.nLockTime;"
+    ]
+  },
+  "theorems": [
+    "enabled_iff",
+    "field_sizes",
+    "stream_eq",
+    "count_bound",
+    "all_checks",
+    "fixtures",
+    "wire_checks",
+    "valid_size",
+    "field_frontier"
+  ],
+  "transcript": {
+    "rows": 324,
+    "sha256": "76a755f4d23b3d5688502783e33e1aa791538bd5dfecbf2a13cee6cf6663fa9e"
+  }
+}
