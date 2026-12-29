@@ -1,0 +1,134 @@
+% Standalone source. Build with tectonic or two passes of XeLaTeX.
+\documentclass[12pt,a4paper]{article}
+\usepackage[margin=25mm,top=26mm,bottom=26mm,headheight=16pt,headsep=15pt,footskip=28pt]{geometry}
+\usepackage{amsmath,booktabs,tabularx,xcolor}
+\usepackage[unicode,colorlinks=true]{hyperref}
+\definecolor{ink}{HTML}{142E40}
+\definecolor{teal}{HTML}{006C61}
+\definecolor{soft}{HTML}{486375}
+\definecolor{mist}{HTML}{EDF5F4}
+\definecolor{line}{HTML}{A8C2C5}
+\hypersetup{linkcolor=teal,citecolor=teal,urlcolor=teal,
+ pdftitle={Integer rounding in BTQ Core’s weighted difficulty adjustment},pdfsubject={BTQ Core formal verification. Technical preprint 01.},
+ pdfkeywords={Lean 4, BTQ Core, consensus, formal verification, LWMA, exact division, compact target, integer arithmetic}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.7pt plus 0.4pt minus 0.4pt}
+\setlength{\emergencystretch}{1.4em}
+\setlength{\abovedisplayskip}{7pt}
+\setlength{\belowdisplayskip}{7pt}
+\renewcommand{\arraystretch}{1.18}
+\renewcommand{\baselinestretch}{1.14}
+\raggedbottom
+\makeatletter
+\def\ps@btq{\def\@oddhead{\vbox{\hbox to\textwidth{\footnotesize\ttfamily\color{teal}BTQ CORE\quad/\quad FORMAL VERIFICATION\hfil\color{soft}TECHNICAL PREPRINT\quad 01}\vskip5pt\color{line}\hrule height.5pt}}
+\def\@oddfoot{\vbox{\color{line}\hrule height.45pt\vskip6pt\hbox to\textwidth{\footnotesize\color{soft}Weighted difficulty adjustment\hfil 29 December 2026\quad\textbar\quad\thepage}}}
+\let\@evenhead\@oddhead\let\@evenfoot\@oddfoot}
+\renewcommand\section{\@startsection{section}{1}{0pt}{-12pt plus -2pt minus -2pt}{4pt}{\color{ink}\fontsize{15}{17}\selectfont\bfseries}}
+\makeatother
+\pagestyle{btq}
+\newcommand{\lead}[1]{\par\textbf{\color{teal}#1}\enspace}
+\newcommand{\thm}[1]{\textcolor{teal}{\texttt{\small\detokenize{#1}}}}
+\newcommand{\id}[1]{\texttt{\small\detokenize{#1}}}
+\newcommand{\result}[2]{\par\smallskip\noindent\begingroup\setlength{\fboxsep}{10pt}\colorbox{mist}{\parbox{\dimexpr\linewidth-2\fboxsep}{\textbf{\color{teal}#1.}\enspace#2}}\endgroup\par\smallskip}
+\newcommand{\source}[2]{\href{https://github.com/btq-ag/btq-core/blob/34cc39dfd55702d0e847981f4f2ceed9167c9e11/#1}{#2}}
+\newcommand{\floor}[1]{\left\lfloor #1\right\rfloor}
+\newcommand{\headrow}[1]{\textbf{\color{teal}#1}}
+\newcommand{\smallcapline}[1]{\par\smallskip{\color{soft}\small #1\par}}
+\newcommand{\key}[1]{\textcolor{teal}{\textbf{#1}}}
+\begin{document}
+\color{ink}
+{\raggedright\fontsize{25}{28}\selectfont\bfseries Integer rounding in BTQ Core's\\weighted difficulty adjustment\par}
+\vspace{2pt}
+{\color{teal}\small\ttfamily BTQ-298\quad/\quad LEAN 4.19.0\quad/\quad 26 NAMED THEOREMS\par}
+\vspace{3pt}
+{\small\lead{Abstract.}BTQ Core's linearly weighted moving average (LWMA) updates the target using two divisions and a saturation test. Reordering the divisions can change the result. We prove a specification with the exact order of rounding and show why the implementation's quotient and remainder accumulators suffice. We then verify the signed 64-bit time loop, 256-bit target arithmetic and unsigned compact return. A final theorem bounds the precision lost in compact encoding. The input consists of an ordered window of timestamps and already decoded, bounded targets.\par}
+\vspace{5pt}
+{\color{line}\hrule height.45pt}
+\section{The rule at a full window}
+Write $N=144$ and let $t_0,\ldots,t_N$ be unsigned 32-bit timestamps in chain order. The $i$th observed block contributes decoded target $x_i$, with $0\le x_i\le L$, where $L$ is the mainnet limit from [1]. Define
+\[
+ d_i=\min(360,\max(-360,t_i-t_{i-1})),\qquad
+ W=\max\left(1,\sum_{i=1}^{N} i\,d_i\right).
+\]
+Thus the newest interval has the highest weight. At sixty seconds per block the weighted sum is $K=60N(N+1)/2=626\,400$.
+
+\result{Theorem 1 (target before encoding)}{If the parent height is below 144, the result is the compact encoding of $L$. Otherwise, given the full window, the target passed to the encoder is
+\[
+  Y=\min\left(L,\floor{\frac{A W}{K}}\right),\qquad
+  A=\floor{\frac{\sum_i x_i}{144}} .
+\]}
+
+The order matters. If half the observations equal one and half equal two, $A=1$. At $W=2K$ the rule gives two. A computation postponing the first floor until after scaling would give three. This arithmetic example illustrates why equivalence must preserve each division.
+\newpage
+\section{Recovering the two floors}
+\lead{Accumulator invariant.}Write $x_i=144q_i+r_i$ with $0\le r_i<144$. For every prefix let $Q$ and $R$ be the respective sums of the quotients and remainders. Induction on the scan gives
+\[
+ 144Q+R=\sum_i x_i,\qquad Q+\floor{R/144}=A
+\]
+where the right side is computed on that prefix using the fixed denominator. The same induction connects the time accumulator to the weighted sum. The statements are \thm{scan_spec}, \thm{average_eq} and \thm{weight_eq}.
+
+\lead{Rescaling.}Write $A=Kq+r$, with $0\le r<K$. The second floor satisfies
+\[
+ \floor{AW/K}=qW+\floor{rW/K}.
+\]
+Because $W>0$, the shortcut $q>\floor{L/W}$ implies $qW>L$. Returning $L$ immediately is then sound. When the shortcut is false, adding the remainder term can still exceed $L$. A second cap after addition is essential. These branches are proved by \thm{split_exact} and \thm{rescale_eq}. Substitution in \thm{formula} proves Theorem 1. The short-history branch is \thm{early}.
+
+\section{Headroom at the arithmetic widths}
+The index sum is $10\,440$. Every signed partial sum has absolute value at most $360\cdot10\,440=3\,758\,400$. Each timestamp difference fits a signed 64-bit word, each weighted term is bounded by $51\,840$ in magnitude, and the final positive multiplier fits in 32 unsigned bits.
+
+For a prefix of length at most 144, $Q\le L$ and $R\le144\cdot143=20\,592$. The quotient product is at most $6L$ since $W\le6K$. The unscaled remainder product is below $K\cdot3\,758\,400$. With the pinned mainnet value of $L$, \thm{widths} bounds both products and the sum after division by $2^{256}-1$. This calculation avoids requiring the unreduced product $AW$ to fit.
+
+\lead{Reading the result.}There are two distinct sources of rounding before compact encoding. The first loses a remainder modulo $N$ from the sum of targets. The second discards a fraction strictly smaller than one target unit. Keeping the remainder sum in the first loop recovers the carry across observations. Discarding each observation's remainder separately would lose that carry.
+\newpage
+\section{Finite words and the compact return}
+The theorem \thm{term_exact} reads the signed subtraction and weighted product back as integers. The loop proof \thm{time_exact} reserves enough room on both sides of the current accumulator for the absolute contributions of all remaining intervals. It holds even when timestamps decrease.
+
+The target proof reconstructs each remainder by subtracting a quotient product from the original word. The product is at most the dividend. \thm{divParts_exact} therefore justifies the subtraction. Applying the prefix bounds to both sums yields \thm{average_word_exact}. Using the product bounds on the second division gives \thm{target_word}.
+
+\result{Theorem 2 (compact precision)}{For an unsigned $x<2^{256}$ write $e$ for its normalized compact exponent and $u=256^{\max(e-3,0)}$. If $D$ denotes unsigned decoding of the model's own encoded field $C(x)$, then
+\[
+  D(C(x))=\floor{x/u}u,\qquad 0\le x-D(C(x))<u.
+\]}
+
+\lead{Proof.}The byte count is zero for zero and $1+\floor{\log_2(x)/8}$ for positive $x$. The leading three bytes give a mantissa below $2^{24}$. If the sign bit is occupied, division by 256 frees it and increases the exponent by one. In either branch the mantissa fits 23 bits. Splitting on byte counts up to three and using the law of repeated floor division above three proves \thm{compact_rounding}. The remainder bound proves \thm{compact_error}.
+
+Finally \thm{computed_eq} shows the full-window machine result equals $C(Y)$. Validation of arbitrary incoming compact fields, choice of branch and chain ancestry are external assumptions.
+\section{Comparison with compiled BTQ Core}
+We compared \id{LwmaGetNextWorkRequired} at parent heights $0,1,143,144,145,177$ on 64 histories each. Synthetic targets were checked for exact compact round trips before use. The observed result was the compact field, including its rounding.
+\smallcapline{The \href{https://github.com/btq-ag/btq-core/blob/66adecf4ae3e02cfab6d17959d4d6c570094bddc/formal/compare/Lwma.cpp}{C++ fixture} and \href{https://github.com/btq-ag/btq-core/blob/66adecf4ae3e02cfab6d17959d4d6c570094bddc/formal/compare/Lwma.lean}{Lean evaluator} agreed on 384 rows. These finite observations test the translation. The proofs quantify over the specified model inputs. After a native test build, run \id{python3 formal/compare.py Lwma}.}
+\newpage
+\renewcommand{\baselinestretch}{1.08}\normalsize
+\section{Boundary checks}
+\begin{tabularx}{\linewidth}{@{}Xrr@{}}
+\toprule
+\headrow{Window or arithmetic case} & \headrow{Multiplier} & \headrow{Raw result}\\
+\midrule
+Parent at 143 & --- & $L$\\
+Steady 60 s, $A=626\,401$ & $626\,400$ & $626\,401$\\
+Zero or negative spacing, $A=1\,252\,800$ & 1 & 2\\
+Spacing 361 s, $A=L$ & $3\,758\,400$ & $L$\\
+Second cap alone, $A=\floor{L/2}+1$ & $1\,252\,800$ & $L$\\
+\bottomrule
+\end{tabularx}
+\smallcapline{Table 1. Selected Lean fixtures. Constant intervals use \thm{constant_window}. The last row tests rescaling directly.}
+
+All 15 cases in the C++ LWMA suite passed locally, including the reference examples [1]. The clamp and saturation cases describe supplied observations. They make no claim that a chain can realize every numerical window.
+\section{Reproduction and evidence}
+The executable model is in \href{https://github.com/btq-ag/btq-core/blob/66adecf4ae3e02cfab6d17959d4d6c570094bddc/formal/BTQ/Consensus/Lwma.lean}{\id{BTQ.Consensus.Lwma}}.
+From a local clone of \href{https://github.com/btq-ag/btq-core}{btq-core}, use the pinned proof revision in a separate worktree.
+With Python 3 and Lean 4.19.0 available, run
+\begin{flushleft}
+\small\ttfamily
+git fetch origin 66adecf4ae3e02cfab6d17959d4d6c570094bddc\\
+git worktree add -{}-detach ../btq-298 FETCH\_HEAD\\
+cd ../btq-298 \&\& python3 formal/check.py
+\end{flushleft}
+{\small All 26 named theorems in this module passed the audit. It rejects local axioms, checks dependencies against \id{propext}, \id{Quot.sound} and \id{Classical.choice}, and replays the safe, total declarations over \id{Std} in a fresh environment using the same Lean kernel. Source checks compare selected C++ fragments. They cannot establish end-to-end equivalence between a manual model and compiled code.\par}
+\section*{References and artifacts}
+{\small\setlength{\parskip}{3pt}
+\noindent[1]\enspace BTQ Core, revision \href{https://github.com/btq-ag/btq-core/tree/34cc39dfd55702d0e847981f4f2ceed9167c9e11}{\id{34cc39d}}. \source{src/pow.cpp\#L62-L121}{LWMA loop}, \source{src/kernel/chainparams.cpp\#L89-L102}{mainnet parameters}, \source{src/arith_uint256.cpp\#L198-L238}{compact format} and \source{src/test/pow_lwma_tests.cpp\#L207-L365}{reference tests}.\par
+\noindent[2]\enspace BTQ Core, \href{https://github.com/btq-ag/btq-core/tree/66adecf4ae3e02cfab6d17959d4d6c570094bddc/formal}{formal artifact \id{66adecf4ae}}. \href{https://github.com/btq-ag/btq-core/blob/66adecf4ae3e02cfab6d17959d4d6c570094bddc/formal/Audit.lean}{Dependency audit and kernel replay}. \href{https://github.com/btq-ag/btq-core/pull/376}{Review record \#376}.\par
+\noindent[3]\enspace The Lean Language Reference. \href{https://lean-lang.org/doc/reference/latest/Elaboration-and-Compilation/}{Elaboration and compilation} and \href{https://lean-lang.org/doc/reference/latest/Axioms/}{Axioms}. \href{https://github.com/leanprover/lean4/tree/v4.19.0}{Lean 4.19.0 source}.\par
+
+}
+\end{document}

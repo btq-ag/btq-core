@@ -1,6 +1,6 @@
 # BTQ-298 · Mainnet difficulty adjustment
 
-[Lean source](../BTQ/Consensus/Lwma.lean) · [Build and audit instructions](../README.md)
+[LaTeX preprint](BTQ-298-lwma.tex) · [Lean source](../BTQ/Consensus/Lwma.lean) · [Build and audit instructions](../README.md)
 
 [LwmaGetNextWorkRequired](../../src/pow.cpp#L62-L121) returns the supplied compact encoding of the mainnet limit if the parent height is below 144. Otherwise the decoded result before encoding is
 
@@ -30,3 +30,5 @@ The signed 64-bit recurrence in `time_exact` bounds each subtraction, clamped pr
 The fixture calls `LwmaGetNextWorkRequired` on six parent heights with 64 deterministic histories per height. Heights 0, 1 and 143 exercise the early return. Heights 144, 145 and 177 exercise complete windows, including nonzero offsets. The generating targets are checked to round-trip through Core's compact format before the comparison. The observable is the actual compact result.
 
 Run `python3 formal/compare.py Lwma` after building the test binary. See the [C++ cases](../compare/Lwma.cpp), [Lean cases](../compare/Lwma.lean), and [recorded transcript digest](../checks/Lwma.json).
+
+Build the standalone preprint with `tectonic formal/reports/BTQ-298-lwma.tex`. The proof links refer to the preceding checked revision.
