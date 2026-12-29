@@ -23,6 +23,7 @@ ADDR1 = '1.1.1.1'
 ADDR2 = '2.2.2.2'
 
 BIND_PORT = 31001
+EXPLICIT_BIND_PORT = 31002
 
 class BindPortDiscoverTest(BTQTestFramework):
     def set_test_params(self):
@@ -31,9 +32,13 @@ class BindPortDiscoverTest(BTQTestFramework):
         self.bind_to_localhost_only = False
         self.extra_args = [
             ['-discover', f'-port={BIND_PORT}'], # bind on any
-            ['-discover', f'-bind={ADDR1}:{BIND_PORT}'],
+            ['-discover', f'-bind={ADDR1}:{EXPLICIT_BIND_PORT}'],
         ]
         self.num_nodes = len(self.extra_args)
+
+    def setup_network(self):
+        # The nodes inspect their own advertised addresses independently.
+        self.setup_nodes()
 
     def add_options(self, parser):
         parser.add_argument(
@@ -70,7 +75,7 @@ class BindPortDiscoverTest(BTQTestFramework):
         for local in self.nodes[1].getnetworkinfo()['localaddresses']:
             if local['address'] == ADDR1:
                 found_addr1 = True
-                assert_equal(local['port'], BIND_PORT)
+                assert_equal(local['port'], EXPLICIT_BIND_PORT)
             assert local['address'] != ADDR2
         assert found_addr1
 

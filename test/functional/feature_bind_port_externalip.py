@@ -45,6 +45,10 @@ class BindPortExternalIPTest(BTQTestFramework):
         self.num_nodes = len(EXPECTED)
         self.extra_args = list(map(lambda e: e[0], EXPECTED))
 
+    def setup_network(self):
+        # Each bind and external IP combination is independent.
+        self.setup_nodes()
+
     def add_options(self, parser):
         parser.add_argument(
             "--ihave1111", action='store_true', dest="ihave1111",
