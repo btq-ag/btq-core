@@ -7,6 +7,16 @@ on:
       - '.github/workflows/formal.yml'
       - 'src/consensus/**'
       - 'src/primitives/**'
+      - 'src/arith_uint256.cpp'
+      - 'src/net.h'
+      - 'src/chain.h'
+      - 'src/coins.cpp'
+      - 'src/deploymentstatus.h'
+      - 'src/kernel/chainparams.cpp'
+      - 'src/pow.cpp'
+      - 'src/script/interpreter.cpp'
+      - 'src/script/interpreter.h'
+      - 'src/script/script.h'
       - 'src/serialize.h'
       - 'src/validation.cpp'
       - 'src/test/validation_block_tests.cpp'
@@ -31,10 +41,12 @@ jobs:
           echo '4e09ca16ff782f51f58b409e7bf983591a3fa17b85aa18d56feddca4398b7f29  lean.zip' | sha256sum -c -
           unzip -q lean.zip
           echo "$PWD/lean-4.19.0-linux/bin" >> "$GITHUB_PATH"
-      - name: Check source, build proofs and replay in the kernel
+      - name: Check consensus source, build proofs and replay in the kernel
         run: |
           grep -Fxq 'leanprover/lean4:v4.19.0' formal/lean-toolchain
           python3 formal/check.py
+      - name: Check Lean outputs against recorded Core transcripts
+        run: python3 formal/compare.py --lean-only
       - name: Typeset paper and lightpaper
         working-directory: ${{ runner.temp }}
         run: |

@@ -1,0 +1,66 @@
+{
+  "theorems": [
+    "scan_spec",
+    "average_eq",
+    "weight_eq",
+    "split_exact",
+    "rescale_eq",
+    "early",
+    "formula",
+    "prefix_bounds",
+    "time_width",
+    "widths",
+    "spaced_sums",
+    "constant_window",
+    "fixtures",
+    "divParts_exact",
+    "sums_exact",
+    "average_word_exact",
+    "rescale_word_exact",
+    "target_word",
+    "byte_bound",
+    "leading_bound",
+    "compact_fields",
+    "compact_rounding",
+    "compact_error",
+    "term_exact",
+    "time_exact",
+    "computed_eq"
+  ],
+  "source": {
+    "consensus/params.h": [
+      "int nLWMAWindow{144};"
+    ],
+    "kernel/chainparams.cpp": [
+      "consensus.powLimit = uint256S(\"00000377ae000000000000000000000000000000000000000000000000000000\"); consensus.nPowTargetTimespan = 14 * 24 * 60 * 60; // two weeks (legacy, pre-LWMA) consensus.nPowTargetSpacing = 1 * 60; // BTQ-AUDIT-103: LWMA from block 1 so there is no pre-LWMA"
+    ],
+    "pow.cpp": [
+      "const int64_t k = static_cast<int64_t>(N) * (N + 1) * T / 2;",
+      "if (height < N) { return powLimit.GetCompact(); }",
+      "int64_t previousTimestamp = pindexLast->GetAncestor(height - N)->GetBlockTime();",
+      "for (int i = 1; i <= N; i++) { const CBlockIndex* block = pindexLast->GetAncestor(height - N + i);",
+      "int64_t solvetime = thisTimestamp - previousTimestamp; solvetime = std::min(solvetime, 6 * T); solvetime = std::max(solvetime, -6 * T); weightedSolvetimes += solvetime * i;",
+      "targetQuotientSum += targetQuotient; targetRemainderSum += target - targetQuotient * static_cast<uint32_t>(N);",
+      "if (weightedSolvetimes < 1) { weightedSolvetimes = 1; }",
+      "const arith_uint256 averageTarget = targetQuotientSum + targetRemainderSum / N;",
+      "if (quotient > powLimit / weighted_solvetimes_u32) { nextTarget = powLimit; }",
+      "nextTarget = quotient * weighted_solvetimes_u32; nextTarget += (remainder * weighted_solvetimes_u32) / k_uint;",
+      "if (nextTarget > powLimit) { nextTarget = powLimit; }",
+      "const uint32_t weighted_solvetimes_u32{static_cast<uint32_t>(weightedSolvetimes)};",
+      "const arith_uint256 quotient = averageTarget / k_uint; const arith_uint256 remainder = averageTarget - quotient * static_cast<uint32_t>(k);",
+      "return nextTarget.GetCompact();"
+    ],
+    "arith_uint256.cpp": [
+      "int nSize = (bits() + 7) / 8;",
+      "nCompact = GetLow64() << 8 * (3 - nSize);",
+      "arith_uint256 bn = *this >> 8 * (nSize - 3);",
+      "if (nCompact & 0x00800000) { nCompact >>= 8; nSize++; }",
+      "nCompact |= nSize << 24;",
+      "int nSize = nCompact >> 24; uint32_t nWord = nCompact & 0x007fffff;"
+    ]
+  },
+  "transcript": {
+    "rows": 384,
+    "sha256": "93f78cc49db878db9bd60f25876c2765e4dfc1f7c04183394ee46833f7b002a2"
+  }
+}
