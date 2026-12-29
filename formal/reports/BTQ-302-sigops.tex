@@ -1,0 +1,136 @@
+% Standalone source. Build with tectonic or two passes of XeLaTeX.
+\documentclass[12pt,a4paper]{article}
+\usepackage[margin=25mm,top=26mm,bottom=26mm,headheight=16pt,headsep=15pt,footskip=28pt]{geometry}
+\usepackage{amsmath,booktabs,tabularx,xcolor}
+\usepackage[unicode,colorlinks=true]{hyperref}
+\definecolor{ink}{HTML}{142E40}
+\definecolor{teal}{HTML}{006C61}
+\definecolor{soft}{HTML}{486375}
+\definecolor{mist}{HTML}{EDF5F4}
+\definecolor{line}{HTML}{A8C2C5}
+\hypersetup{linkcolor=teal,citecolor=teal,urlcolor=teal,
+ pdftitle={Signature operation budgets across a consensus transition},pdfsubject={BTQ Core formal verification. Technical preprint 05.},
+ pdfkeywords={Lean 4, BTQ Core, consensus, formal verification, signature operations, unsigned conversion}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.7pt plus 0.4pt minus 0.4pt}
+\setlength{\emergencystretch}{1.4em}
+\setlength{\abovedisplayskip}{7pt}
+\setlength{\belowdisplayskip}{7pt}
+\renewcommand{\arraystretch}{1.18}
+\renewcommand{\baselinestretch}{1.14}
+\raggedbottom
+\makeatletter
+\def\ps@btq{\def\@oddhead{\vbox{\hbox to\textwidth{\footnotesize\ttfamily\color{teal}BTQ CORE\quad/\quad FORMAL VERIFICATION\hfil\color{soft}TECHNICAL PREPRINT\quad 05}\vskip5pt\color{line}\hrule height.5pt}}
+\def\@oddfoot{\vbox{\color{line}\hrule height.45pt\vskip6pt\hbox to\textwidth{\footnotesize\color{soft}Signature operation budgets\hfil 29 December 2026\quad\textbar\quad\thepage}}}
+\let\@evenhead\@oddhead\let\@evenfoot\@oddfoot}
+\renewcommand\section{\@startsection{section}{1}{0pt}{-12pt plus -2pt minus -2pt}{4pt}{\color{ink}\fontsize{15}{17}\selectfont\bfseries}}
+\makeatother
+\pagestyle{btq}
+\newcommand{\lead}[1]{\par\textbf{\color{teal}#1}\enspace}
+\newcommand{\thm}[1]{\textcolor{teal}{\texttt{\small\detokenize{#1}}}}
+\newcommand{\id}[1]{\texttt{\small\detokenize{#1}}}
+\newcommand{\result}[2]{\par\smallskip\noindent\begingroup\setlength{\fboxsep}{10pt}\colorbox{mist}{\parbox{\dimexpr\linewidth-2\fboxsep}{\textbf{\color{teal}#1.}\enspace#2}}\endgroup\par\smallskip}
+\newcommand{\source}[2]{\href{https://github.com/btq-ag/btq-core/blob/34cc39dfd55702d0e847981f4f2ceed9167c9e11/#1}{#2}}
+\newcommand{\floor}[1]{\left\lfloor #1\right\rfloor}
+\newcommand{\headrow}[1]{\textbf{\color{teal}#1}}
+\newcommand{\smallcapline}[1]{\par\smallskip{\color{soft}\small #1\par}}
+\newcommand{\key}[1]{\textcolor{teal}{\textbf{#1}}}
+\begin{document}
+\color{ink}
+{\raggedright\fontsize{25}{28}\selectfont\bfseries Signature operation budgets across\\a consensus transition\par}
+\vspace{2pt}
+{\color{teal}\small\ttfamily BTQ-302\quad/\quad LEAN 4.19.0\quad/\quad 14 NAMED THEOREMS\par}
+\vspace{3pt}
+{\small\lead{Abstract.}A block validator can change both the price of a script operation and the permitted total at an activation height. We separate these choices in an executable Lean model of BTQ Core. The model recovers the exact semantics of two independent unsigned conversions, including the historical wraparound observed in a regression test. An induction proves that, for nonnegative contributions and representable additions, checking every running total agrees with checking the final sum. We distinguish the arithmetic result from the question of which counters can arise in an accepted block.\par}
+\vspace{5pt}
+{\color{line}\hrule height.45pt}
+\section{What the validator counts}
+The cost returned by \id{GetTransactionSigOpCost} [1] combines different units. Legacy operations and eligible pay-to-script-hash (P2SH) operations enter as counts. The witness counter returns costs already expressed in the final unit. Applying the same scaling to all three would misstate the consensus cost.
+
+Let $\ell,p$ be unsigned 32-bit counts, $w_1,\ldots,w_m$ nonnegative witness costs, $b$ the coinbase indicator and $u$ the P2SH enable bit. Write $f$ for the widening bit. The two possible scale functions are
+\[
+ L_f(x)=\begin{cases}
+ (16x)\bmod 2^{32} & f=0,\\
+ 16x & f=1.
+ \end{cases}
+\]
+The distinction matters before any block-level addition. For example, $16(268\,436\,000)=4\,294\,976\,000$. Its residue modulo $2^{32}$ is only $8\,704$. The C++ regression test deliberately exercises both answers.
+
+\result{Theorem 1 (transaction cost)}{Given the supplied counters and flags, the cost is
+\[
+  C=L_f(\ell)+(1-b)\left(uL_f(p)+\sum_{j=1}^{m}w_j\right).
+\]
+In particular a coinbase contributes exactly its scaled legacy count.}
+
+The statement is uniform in $f$ and $u$. Neither is inferred from a block height in this theorem. That choice permits a separate test of flag construction, which can depend on deployment parameters and block-specific exceptions.
+\newpage
+\section{The order of integer operations}
+\lead{Proof of Theorem 1.}A count $x<2^{32}$ gives $16x<2^{36}<2^{63}$. The widened signed product is therefore exact. \thm{product_fits} checks the inequality for a bit vector of width 32. In the historical branch, converting the product to a 32-bit word before reading back its unsigned value takes precisely the residue. This is \thm{scale_eq}.
+
+The code calls this conversion separately on each count. After the early coinbase return, the enabled P2SH term is added to the legacy cost. Induction on the witness list proves that the remaining loop maps any initial accumulator $a$ to $a+\sum_j w_j$. Combining these cases gives \thm{cost_eq}. An important distinction from a single final narrowing is visible even when neither individual product overflows. Take $\ell=2^{28}-1$, $p=1$ and a witness cost of four. The correct historic cost is $2^{32}+4$. A final narrowing would instead return four.
+
+\section{From a loop to a block constraint}
+Let $H$ be the activation height for the block cap and $h$ the candidate height. For $n$ transactions with costs $C_i$, define
+\[
+   S_j=\sum_{i=1}^j C_i,\qquad
+   B(h)=\begin{cases}80\,000 & h<H,\\160\,000 & h\ge H.\end{cases}
+\]
+\result{Theorem 2 (prefix equivalence)}{The accumulation loop accepts precisely when $S_n\le B(h)$. This holds for any fixed arithmetic and P2SH flags, provided the signed additions are representable.}
+
+\lead{Proof.}Strengthen the invariant to include any initial accumulator $a\le B$. On an empty list the remaining sum is zero. For a head cost $c$, if $a+c>B$, nonnegativity of the tail prevents recovery. Otherwise the induction hypothesis applies at $a+c$. Associativity gives $a+\sum_i C_i\le B$ in either successful case. This is \thm{prefixes_iff}. Instantiating $a=0$ proves \thm{block_iff}. Equality is admissible at every iteration.
+
+\lead{Scope.}The proof starts with supplied counts and does not prove the correspondence of a script to a count. The next section relates the widened branch to the preliminary legacy bound in \id{CheckBlock}. Consequently the regression vector alone does not show that a block carrying the example can pass every validation stage.
+\newpage
+\section{A sufficient bound for every signed addition}
+A natural-number proof of prefix equivalence needs a justification for each intermediate conversion. Let the two count fields be unsigned 32-bit words and suppose each transaction's total witness contribution is less than $2^{62}$. This deliberately loose condition is an input to the theorem.
+
+The two products together are strictly below $2^{37}$. The witness terms are nonnegative. Thus every transaction cost and every intermediate subtotal are below $2^{37}+2^{62}$. Even adding a running block total of $160\,000$ leaves the result below $2^{63}$.
+
+\lead{Word refinement.}\thm{scale_word_exact} justifies the multiplication and optional conversion. \thm{cost_encoded} uses the addition law for bit vectors to follow the witness fold. By \thm{headroom} each next addition is exact in signed interpretation, even when that transaction first exceeds the budget. Induction in \thm{word_check_eq} recovers the mathematical loop. This proves \thm{machine_iff} under the stated witness bound.
+
+\result{Theorem 3 (preliminary check)}{If the widened final loop accepts a block, then the sum of its legacy counts is at most $10\,000$. Its preliminary 32-bit sum and scaled legacy product are exact and pass the $160\,000$ ceiling.}
+
+\lead{Proof.}Each widened cost contains $16\ell_i$ and otherwise only nonnegative contributions. Summing gives
+\[
+  16\sum_i\ell_i\le\sum_i C_i\le160\,000.
+\]
+All partial sums of the legacy counts are therefore at most $10\,000$. The product fits too. This is \thm{preliminary}. Historical conversion can discard multiples of $2^{32}$, so this specific lower-bound argument requires widening.
+\section{Comparison with compiled BTQ Core}
+We constructed coinbase, pay-to-script-hash and witness-script-hash cases. For thirteen counts near both limits, three script flag settings and both arithmetic modes, we compared \id{GetTransactionSigOpCost} and both height-selected cap decisions. The large historical example is in a separate existing regression test.
+\smallcapline{The \href{https://github.com/btq-ag/btq-core/blob/057c3b5454bef08f3cda49d2ab15391df4b1fa5c/formal/compare/SigOps.cpp}{C++ fixture} and \href{https://github.com/btq-ag/btq-core/blob/057c3b5454bef08f3cda49d2ab15391df4b1fa5c/formal/compare/SigOps.lean}{Lean evaluator} agreed on 234 rows. These finite observations test the translation. The proofs quantify over the specified model inputs. After a native test build, run \id{python3 formal/compare.py SigOps}.}
+\newpage
+\renewcommand{\baselinestretch}{1.08}\normalsize
+\section{Boundary evidence and deployment}
+\begin{tabularx}{\linewidth}{@{}Xrr@{}}
+\toprule
+\headrow{Case} & \headrow{Cost} & \headrow{Outcome}\\
+\midrule
+Before $H$, two increments $79\,999+1$ & 80\,000 & Pass\\
+Before $H$, two increments $79\,999+2$ & 80\,001 & Reject\\
+At $H$, two increments $80\,000+80\,000$ & 160\,000 & Pass\\
+At $H$, two increments $80\,000+80\,001$ & 160\,001 & Reject\\
+Coinbase, $\ell=0$, one witness unit & 0 & Ignored witness\\
+\bottomrule
+\end{tabularx}
+\smallcapline{Table 1. Local budget decisions in \thm{fixtures}. The first four rows hold the arithmetic flags independent of the choice of limit.}
+
+The reviewed \source{src/kernel/chainparams.cpp\#L93-L102}{mainnet configuration} sets the limits height to one. The \source{src/kernel/chainparams.cpp\#L214-L218}{testnet default} leaves it at the maximum signed integer. An ordinary testnet acceptance cannot establish that the widened mainnet branch was exercised. The six cases in \id{sigopcount_tests} passed locally, including the original two-mode comparison [1].
+\section{Reproduction and evidence}
+The executable model is in \href{https://github.com/btq-ag/btq-core/blob/057c3b5454bef08f3cda49d2ab15391df4b1fa5c/formal/BTQ/Consensus/SigOps.lean}{\id{BTQ.Consensus.SigOps}}.
+From a local clone of \href{https://github.com/btq-ag/btq-core}{btq-core}, use the pinned proof revision in a separate worktree.
+With Python 3 and Lean 4.19.0 available, run
+\begin{flushleft}
+\small\ttfamily
+git fetch origin 057c3b5454bef08f3cda49d2ab15391df4b1fa5c\\
+git worktree add -{}-detach ../btq-302 FETCH\_HEAD\\
+cd ../btq-302 \&\& python3 formal/check.py
+\end{flushleft}
+{\small All 14 named theorems in this module passed the audit. It rejects local axioms, checks dependencies against \id{propext}, \id{Quot.sound} and \id{Classical.choice}, and replays the safe, total declarations over \id{Std} in a fresh environment using the same Lean kernel. Source checks compare selected C++ fragments. They cannot establish end-to-end equivalence between a manual model and compiled code.\par}
+\section*{References and artifacts}
+{\small\setlength{\parskip}{3pt}
+\noindent[1]\enspace BTQ Core, revision \href{https://github.com/btq-ag/btq-core/tree/34cc39dfd55702d0e847981f4f2ceed9167c9e11}{\id{34cc39d}}. \source{src/consensus/tx_verify.cpp\#L147-L175}{Transaction cost}, \source{src/consensus/params.h\#L164-L167}{cap}, \source{src/validation.cpp\#L2431-L2439}{block loop}, \source{src/test/sigopcount_tests.cpp\#L477-L503}{regression vectors}, \source{src/validation.cpp\#L3739-L3744}{preliminary count}.\par
+\noindent[2]\enspace BTQ Core, \href{https://github.com/btq-ag/btq-core/tree/057c3b5454bef08f3cda49d2ab15391df4b1fa5c/formal}{formal artifact \id{057c3b5454}}. \href{https://github.com/btq-ag/btq-core/blob/057c3b5454bef08f3cda49d2ab15391df4b1fa5c/formal/Audit.lean}{Dependency audit and kernel replay}. \href{https://github.com/btq-ag/btq-core/pull/373}{Review record \#373}.\par
+\noindent[3]\enspace The Lean Language Reference. \href{https://lean-lang.org/doc/reference/latest/Elaboration-and-Compilation/}{Elaboration and compilation} and \href{https://lean-lang.org/doc/reference/latest/Axioms/}{Axioms}. \href{https://github.com/leanprover/lean4/tree/v4.19.0}{Lean 4.19.0 source}.\par
+
+}
+\end{document}
