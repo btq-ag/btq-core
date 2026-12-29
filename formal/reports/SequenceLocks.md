@@ -18,6 +18,6 @@ Assume valid ancestor lookups, valid input heights, nonnegative parent MTP and r
 
 `CalculateSequenceLocks` and `EvaluateSequenceLocks` run on a chain with 512-second spacing. The matrix combines five versions (including −1), both flag values, five creation heights and 60 ordered sequence pairs. The comparison observes both signed last-invalid bounds and the final decision. The auxiliary mutation of the previous-height vector is outside the observable.
 
-Run `python3 formal/compare.py SequenceLocks` after building the test binary. See the [C++ cases](../compare/SequenceLocks.cpp), [Lean cases](../compare/SequenceLocks.lean), and [recorded transcript digest](../checks/SequenceLocks.json).
+Run `python3 formal/compare.py SequenceLocks` after building the test binary. See the [C++ cases](../compare/sequencelocks.cpp), [Lean cases](../compare/SequenceLocks.lean), and [recorded transcript digest](../checks/SequenceLocks.json).
 
 Build the standalone preprint with `tectonic formal/reports/BTQ-305-sequence-locks.tex`. The proof links refer to the preceding checked revision.
