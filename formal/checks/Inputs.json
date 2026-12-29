@@ -5,7 +5,13 @@
     "distinct_iff",
     "coin_iff",
     "inputs_iff",
-    "fixtures"
+    "fixtures",
+    "consume_eq",
+    "effect",
+    "no_second_spend",
+    "append_spends",
+    "batch_eq",
+    "batch_iff"
   ],
   "source": {
     "primitives/transaction.h": [
@@ -23,6 +29,14 @@
     ],
     "consensus/consensus.h": [
       "static const int COINBASE_MATURITY = 100;"
+    ],
+    "validation.cpp": [
+      "bool is_spent = inputs.SpendCoin(txin.prevout, &txundo.vprevout.back());",
+      "UpdateCoins(tx, view, i == 0 ? undoDummy : blockundo.vtxundo.back(), pindex->nHeight);"
     ]
+  },
+  "transcript": {
+    "rows": 1440,
+    "sha256": "27584b6b8d5c4f4edd5e6123c479bffc0fc789e747424be761dc989be329ee8a"
   }
 }

@@ -104,4 +104,111 @@ theorem fixtures :
     accepts view 110 [⟨1, 0⟩, ⟨2, 0⟩] = true ∧
     accepts view 111 [⟨1, 0⟩, ⟨2, 0⟩] = true := by decide
 
+/-- A sequential spend consumes an outpoint. No key can be spent twice. -/
+def erase (v : View) (x : Outpoint) : View := fun k => if k = x then none else v k
+
+def consume (spend : Nat) (v : View) : List Outpoint → Option View
+  | [] => some v
+  | x :: xs =>
+    if available v x && mature v spend x then consume spend (erase v x) xs
+    else none
+
+def removeAll (v : View) (xs : List Outpoint) : View :=
+  fun k => if k ∈ xs then none else v k
+
+private theorem erase_ok (v : View) (s : Nat) (k x : Outpoint) :
+    (available (erase v x) k = true ∧ mature (erase v x) s k = true) ↔
+    (k ≠ x ∧ available v k = true ∧ mature v s k = true) := by
+  by_cases h : k = x <;> simp [available, mature, erase, h]
+
+private theorem accepted_cons (v : View) (s : Nat) (x : Outpoint) (xs : List Outpoint) :
+    accepts v s (x :: xs) = true ↔
+      (available v x = true ∧ mature v s x = true) ∧ accepts (erase v x) s xs = true := by
+  simp only [inputs_iff, List.pairwise_cons, List.forall_mem_cons, ← coin_iff, erase_ok]
+  constructor
+  · rintro ⟨⟨fresh, nd⟩, ok, others⟩
+    exact ⟨ok, nd, fun k hk => ⟨Ne.symm (fresh k hk), others k hk⟩⟩
+  · rintro ⟨ok, nd, others⟩
+    exact ⟨⟨fun k hk => Ne.symm (others k hk).1, nd⟩, ok, fun k hk => (others k hk).2⟩
+
+/-- Refinement from pure validation against one snapshot to an executable
+    state transition, including failure and a pointwise final view. -/
+theorem consume_eq (s : Nat) (v : View) (xs : List Outpoint) :
+    consume s v xs = if accepts v s xs then some (removeAll v xs) else none := by
+  induction xs generalizing v with
+  | nil =>
+    have h : removeAll v [] = v := by funext k; simp [removeAll]
+    simp [consume, h, accepts, insertAll]
+  | cons x xs ih =>
+    have h : removeAll (erase v x) xs = removeAll v (x :: xs) := by
+      funext k
+      by_cases eq : k = x <;> by_cases mem : k ∈ xs <;>
+        simp [removeAll, erase, eq, mem]
+    rw [consume, ih, h]
+    simp only [Bool.and_eq_true, accepted_cons]
+    by_cases ok : available v x = true ∧ mature v s x = true <;> simp only [ok, true_and,
+      false_and, if_true, if_false]
+
+theorem effect {s : Nat} {v w : View} {xs : List Outpoint} (ok : consume s v xs = some w)
+    (k : Outpoint) :
+    accepts v s xs = true ∧ w k = (if k ∈ xs then none else v k) := by
+  rw [consume_eq] at ok
+  split at ok
+  · cases ok
+    exact ⟨by assumption, rfl⟩
+  · contradiction
+
+theorem no_second_spend {s t : Nat} {v w : View} {xs ys : List Outpoint}
+    (first : consume s v xs = some w) (second : accepts w t ys = true) :
+    ∀ k ∈ xs, k ∉ ys := by
+  intro k hk hy
+  obtain ⟨c, lookup, _⟩ := (inputs_iff w t ys).mp second |>.2 k hy
+  rw [(effect first k).2, if_pos hk] at lookup
+  contradiction
+
+/-- A batch with no new outputs can be flattened. The state equations
+    describe both successful commits and the first rejected input. -/
+theorem append_spends (s : Nat) (v : View) (xs ys : List Outpoint) :
+    consume s v (xs ++ ys) = (consume s v xs).bind (fun w => consume s w ys) := by
+  induction xs generalizing v with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.cons_append, consume, consume]
+    split
+    · exact ih _
+    · rfl
+
+def batch (s : Nat) (v : View) : List (List Outpoint) → Option View
+  | [] => some v
+  | xs :: rest => (consume s v xs).bind (fun w => batch s w rest)
+
+theorem batch_eq (s : Nat) (v : View) (txs : List (List Outpoint)) :
+    batch s v txs = consume s v txs.flatten := by
+  induction txs generalizing v with
+  | nil => rfl
+  | cons xs rest ih =>
+    rw [batch, List.flatten_cons, append_spends]
+    cases consume s v xs with
+    | none => rfl
+    | some w => exact ih w
+
+theorem batch_iff (s : Nat) (v : View) (txs : List (List Outpoint)) :
+    (batch s v txs).isSome = true ↔ txs.flatten.Nodup ∧
+      ∀ x ∈ txs.flatten, ∃ c, v x = some c ∧ c.spent = false ∧
+        (c.coinbase = true → c.height + 100 ≤ s) := by
+  rw [batch_eq, consume_eq]
+  have eq (n : Nat) : 100 ≤ s - n ↔ n + 100 ≤ s := by omega
+  simp only [inputs_iff, eq, List.Nodup]
+  split
+  · rename_i h; exact iff_of_true rfl h
+  · rename_i h; exact iff_of_false (by decide) h
+
 end BTQ.Inputs
+
+-- Independently state the public contract with literal parameters.
+open BTQ.Inputs in
+example (v : View) (s : Nat) (ts : List (List Outpoint)) :
+    (batch s v ts).isSome = true ↔ ts.flatten.Nodup ∧
+      ∀ k ∈ ts.flatten, ∃ c, v k = some c ∧ c.spent = false ∧
+        (c.coinbase = true → c.height + 100 ≤ s) :=
+  batch_iff s v ts
