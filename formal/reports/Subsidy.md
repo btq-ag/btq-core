@@ -1,6 +1,6 @@
 # BTQ-300 · Halvings and total scheduled issuance
 
-[Lean source](../BTQ/Consensus/Subsidy.lean) · [Build and audit instructions](../README.md)
+[LaTeX preprint](BTQ-300-subsidy.tex) · [Lean source](../BTQ/Consensus/Subsidy.lean) · [Build and audit instructions](../README.md)
 
 Mainnet schedules **2,099,999,972,700,000 satoshis** over heights 0 through 60,899,999. This is 27,300,000 satoshis below MAX_MONEY. Every later term is zero. The theorem counts height zero and makes no assumptions about whether a reward was claimed or is spendable.
 
@@ -19,3 +19,5 @@ Run `src/test/test_btq --run_test=validation_tests` for the [node comparison](..
 `GetBlockSubsidy` runs with intervals 1, 1,500 and 2,100,000. For eras 0 through 70 the comparison checks the boundary and both neighbors whenever the height is nonnegative, plus INT_MAX. The interval of one is synthetic.
 
 Run `python3 formal/compare.py Subsidy` after building the test binary. See the [C++ cases](../compare/Subsidy.cpp), [Lean cases](../compare/Subsidy.lean), and [recorded transcript digest](../checks/Subsidy.json).
+
+Build the standalone preprint with `tectonic formal/reports/BTQ-300-subsidy.tex`. The proof links refer to the preceding checked revision.

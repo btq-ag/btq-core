@@ -1,0 +1,135 @@
+% Standalone source. Build with tectonic or two passes of XeLaTeX.
+\documentclass[12pt,a4paper]{article}
+\usepackage[margin=25mm,top=26mm,bottom=26mm,headheight=16pt,headsep=15pt,footskip=28pt]{geometry}
+\usepackage{amsmath,booktabs,tabularx,xcolor}
+\usepackage[unicode,colorlinks=true]{hyperref}
+\definecolor{ink}{HTML}{142E40}
+\definecolor{teal}{HTML}{006C61}
+\definecolor{soft}{HTML}{486375}
+\definecolor{mist}{HTML}{EDF5F4}
+\definecolor{line}{HTML}{A8C2C5}
+\hypersetup{linkcolor=teal,citecolor=teal,urlcolor=teal,
+ pdftitle={Integer halvings and exact scheduled issuance in BTQ Core},pdfsubject={BTQ Core formal verification. Technical preprint 03.},
+ pdfkeywords={Lean 4, BTQ Core, consensus, formal verification, halvings, induction, scheduled issuance}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.7pt plus 0.4pt minus 0.4pt}
+\setlength{\emergencystretch}{1.4em}
+\setlength{\abovedisplayskip}{7pt}
+\setlength{\belowdisplayskip}{7pt}
+\renewcommand{\arraystretch}{1.18}
+\renewcommand{\baselinestretch}{1.14}
+\raggedbottom
+\makeatletter
+\def\ps@btq{\def\@oddhead{\vbox{\hbox to\textwidth{\footnotesize\ttfamily\color{teal}BTQ CORE\quad/\quad FORMAL VERIFICATION\hfil\color{soft}TECHNICAL PREPRINT\quad 03}\vskip5pt\color{line}\hrule height.5pt}}
+\def\@oddfoot{\vbox{\color{line}\hrule height.45pt\vskip6pt\hbox to\textwidth{\footnotesize\color{soft}Integer halvings and scheduled issuance\hfil 29 December 2026\quad\textbar\quad\thepage}}}
+\let\@evenhead\@oddhead\let\@evenfoot\@oddfoot}
+\renewcommand\section{\@startsection{section}{1}{0pt}{-12pt plus -2pt minus -2pt}{4pt}{\color{ink}\fontsize{15}{17}\selectfont\bfseries}}
+\makeatother
+\pagestyle{btq}
+\newcommand{\lead}[1]{\par\textbf{\color{teal}#1}\enspace}
+\newcommand{\thm}[1]{\textcolor{teal}{\texttt{\small\detokenize{#1}}}}
+\newcommand{\id}[1]{\texttt{\small\detokenize{#1}}}
+\newcommand{\result}[2]{\par\smallskip\noindent\begingroup\setlength{\fboxsep}{10pt}\colorbox{mist}{\parbox{\dimexpr\linewidth-2\fboxsep}{\textbf{\color{teal}#1.}\enspace#2}}\endgroup\par\smallskip}
+\newcommand{\source}[2]{\href{https://github.com/btq-ag/btq-core/blob/34cc39dfd55702d0e847981f4f2ceed9167c9e11/#1}{#2}}
+\newcommand{\floor}[1]{\left\lfloor #1\right\rfloor}
+\newcommand{\headrow}[1]{\textbf{\color{teal}#1}}
+\newcommand{\smallcapline}[1]{\par\smallskip{\color{soft}\small #1\par}}
+\newcommand{\key}[1]{\textcolor{teal}{\textbf{#1}}}
+\begin{document}
+\color{ink}
+{\raggedright\fontsize{25}{28}\selectfont\bfseries Integer halvings and exact\\scheduled issuance in BTQ Core\par}
+\vspace{2pt}
+{\color{teal}\small\ttfamily BTQ-300\quad/\quad LEAN 4.19.0\quad/\quad 20 NAMED THEOREMS\par}
+\vspace{3pt}
+{\small\lead{Abstract.}Integer rounding changes both the lifetime of a halving schedule and its total. We prove a closed formula for BTQ Core's height-dependent subsidy and derive its exact mainnet sum from a recurrence over individual blocks. The last positive era pays one satoshi per block. Beginning at height 60,900,000 the schedule pays zero, well before the implementation's shift guard at era 64. The cumulative amount, including the height-zero term, stabilizes at 2,099,999,972,700,000 satoshis. We prove that the configured interval is the largest integer that keeps every scheduled prefix inside the amount range. Realized issuance depends on claims and spendability.\par}
+\vspace{5pt}
+{\color{line}\hrule height.45pt}
+\section{Schedule and units}
+One BTQ contains $10^8$ satoshis. Let $R=500\,000\,000$ denote the initial subsidy, $I>0$ the number of heights per era and $h\ge0$ a height. The implementation computes $k=\floor{h/I}$, returns zero when $k\ge64$, and otherwise shifts the nonnegative amount $R$ to the right by $k$ positions [1]. Write $r(k)$ for this guarded operation and $s_I(h)$ for $r(\floor{h/I})$.
+
+\result{Theorem 1 (exact subsidy)}{For all such intervals and heights,
+\[
+ s_I(h)=\floor{\frac{500\,000\,000}{2^{\floor{h/I}}}}.
+\]
+The schedule is nonincreasing. At a new era it pays half the previous era's amount, rounded down to a whole satoshi.}
+
+A continuous geometric series would predict $2IR$ satoshis. The integer schedule discards the fractional remainder at each halving. On mainnet $I=2\,100\,000$. This makes a one-satoshi difference in the sum of the per-era rates worth $2\,100\,000$ satoshis in the full schedule.
+
+The question is about an entitlement at a given height. A miner may claim less, and the spendability of the genesis output is a separate issue.
+\newpage
+\section{Why the explicit shift guard agrees}
+For $k<64$, the natural-number shift identity gives $R\mathbin{\gg}k=\floor{R/2^k}$. For $k\ge29$ we have $R<2^{29}\le2^k$, so the quotient is already zero. In particular the explicit return at $64$ agrees with the mathematical expression without evaluating an oversized shift. The proof uses \thm{guarded}, \thm{reward_eq} and \thm{zero_from_29}.
+
+If $h_1\le h_2$, division by $I$ preserves order. The denominator in Theorem 1 can only increase, proving \thm{antitone}. At consecutive era boundaries the identity $\floor{\floor{R/2^k}/2}=\floor{R/2^{k+1}}$ gives \thm{halving}. The theorem also instantiates at the regression-test interval $I=1\,500$.
+
+\section{Summing blocks without sampling}
+Define $F_I(0)=0$ and $F_I(n+1)=F_I(n)+s_I(n)$. This counts exactly the heights $0,\ldots,n-1$. For $0\le m\le I$ an induction on $m$ gives
+\[
+ F_I(Ik+m)=F_I(Ik)+m\,r(k).
+\]
+In the induction step $m<I$ makes $\floor{(Ik+m)/I}=k$. Thus setting $m=I$ counts a complete era without assigning its endpoint to the wrong interval. A second induction gives \thm{complete_eras},
+\[
+ F_I(Ik)=I\sum_{j=0}^{k-1}r(j).
+\]
+\result{Theorem 2 (stabilization)}{For $I=2\,100\,000$ and every $n\ge60\,900\,000$, the sum $F_I(n)$ equals $2\,099\,999\,972\,700\,000$ satoshis, strictly below \id{MAX_MONEY}.}
+
+\lead{Proof.}The kernel evaluates 29 complete eras. Their rates sum to $999\,999\,987$. Each further rate is zero. For arbitrary $n$, use $n=I\floor{n/I}+(n\bmod I)$ and apply \thm{within_era} to the residual interval. Even this partial era contributes zero. This proves \thm{mainnet_total}.
+
+\lead{Why a stepped total works here.}A loop sampling every 1,000 heights and multiplying each result by 1,000 is exact when every sampled run lies in one era, including its endpoints. Since $1\,000$ divides $2\,100\,000$, this alignment holds for the mainnet regression test. The per-height recurrence also works for intervals that would break that alignment.
+\newpage
+\section{Which intervals fit the amount range?}
+Consider the interval as a free parameter, while keeping the initial reward at five coins. The calculation can be inverted. How many heights per era could the schedule allow before the total would cross the amount bound?
+
+\result{Theorem 3 (sharp parameter bound)}{Let $S_I(n)$ be the sum over heights $0$ through $n-1$ and let $M=2\,100\,000\,000\,000\,000$. For every positive integer $I$,
+\[
+  (\forall n,\ S_I(n)\le M)\quad\Longleftrightarrow\quad I\le2\,100\,000.
+\]}
+
+\lead{Proof.}The recurrence for complete eras is linear in $I$. Induction on the number of eras proves \thm{era_factor}. The sum of the 29 positive integer rates for one height per era is $999\,999\,987$. Thus \thm{universal_total} gives
+\[
+ S_I(n)=999\,999\,987 I\qquad(n\ge29I).
+\]
+Earlier partial sums cannot exceed this value because every summand is nonnegative. Evaluating the putative bound at $29I$ proves necessity. Monotonicity and the same identity prove sufficiency. This is \thm{max_safe_interval}.
+
+At the configured interval, the spare capacity is $27\,300\,000$ satoshis. One extra block in every era would add $999\,999\,987$ and exceed the bound by $972\,699\,987$. This counterfactual concerns the parameter and the mathematical schedule. It implies no excess under the reviewed settings.
+
+\lead{Machine arithmetic.}\thm{shift_exact} models the guarded signed 64-bit shift. Using the bound on every prefix, \thm{all_prefixes} proves a 64-bit cumulative sum would reproduce each natural-number partial sum without wrapping. Core itself returns a reward per height.
+\section{Comparison with compiled BTQ Core}
+We evaluated \id{GetBlockSubsidy} at each era boundary from 0 through 70 and its two neighbors, omitting negative heights. For every interval we also checked the highest signed 32-bit height. The three intervals were one (a synthetic stress case), $1\,500$ (regtest) and $2\,100\,000$ (mainnet). This exercises both the first zero and the later guard.
+\smallcapline{The \href{https://github.com/btq-ag/btq-core/blob/22346318aa7761991c99c54e54f0b95f5097f3a9/formal/compare/Subsidy.cpp}{C++ fixture} and \href{https://github.com/btq-ag/btq-core/blob/22346318aa7761991c99c54e54f0b95f5097f3a9/formal/compare/Subsidy.lean}{Lean evaluator} agreed on 639 rows. These finite observations test the translation. The proofs quantify over the specified model inputs. After a native test build, run \id{python3 formal/compare.py Subsidy}.}
+\newpage
+\renewcommand{\baselinestretch}{1.08}\normalsize
+\section{Boundary cases and interpretation}
+\begin{tabularx}{\linewidth}{@{}Xrr@{}}
+\toprule
+\headrow{Height or interval} & \headrow{Era} & \headrow{Satoshis per block}\\
+\midrule
+$0$ through $2\,099\,999$ & 0 & 500\,000\,000\\
+$2\,100\,000$ & 1 & 250\,000\,000\\
+$58\,800\,000$ through $60\,899\,999$ & 28 & 1\\
+$60\,900\,000$ & 29 & 0\\
+$132\,300\,000$ and $134\,400\,000$ & 63 and 64 & 0\\
+\bottomrule
+\end{tabularx}
+\smallcapline{Table 1. Era 29 is the economic cutoff. Era 64 guards the shift operation.}
+
+The shortfall from $2IR$ is $13I=27\,300\,000$ satoshis, or $0.273$ BTQ. Treating the range limit as the schedule would overstate the result. The C++ subsidy tests passed, including the sum in 1,000-height steps. That step divides the mainnet interval. The proof counts each height directly and assumes representable C++ heights and positive intervals when relating the unbounded model to the node.
+\section{Reproduction and evidence}
+The executable model is in \href{https://github.com/btq-ag/btq-core/blob/22346318aa7761991c99c54e54f0b95f5097f3a9/formal/BTQ/Consensus/Subsidy.lean}{\id{BTQ.Consensus.Subsidy}}.
+From a local clone of \href{https://github.com/btq-ag/btq-core}{btq-core}, use the pinned proof revision in a separate worktree.
+With Python 3 and Lean 4.19.0 available, run
+\begin{flushleft}
+\small\ttfamily
+git fetch origin 22346318aa7761991c99c54e54f0b95f5097f3a9\\
+git worktree add -{}-detach ../btq-300 FETCH\_HEAD\\
+cd ../btq-300 \&\& python3 formal/check.py
+\end{flushleft}
+{\small All 20 named theorems in this module passed the audit. It rejects local axioms, checks dependencies against \id{propext}, \id{Quot.sound} and \id{Classical.choice}, and replays the safe, total declarations over \id{Std} in a fresh environment using the same Lean kernel. Source checks compare selected C++ fragments. They cannot establish end-to-end equivalence between a manual model and compiled code.\par}
+\section*{References and artifacts}
+{\small\setlength{\parskip}{3pt}
+\noindent[1]\enspace BTQ Core, revision \href{https://github.com/btq-ag/btq-core/tree/34cc39dfd55702d0e847981f4f2ceed9167c9e11}{\id{34cc39d}}. \source{src/validation.cpp\#L1648-L1659}{Subsidy function}, \source{src/consensus/amount.h\#L12-L27}{amounts}, \source{src/kernel/chainparams.cpp\#L77}{mainnet interval}, \source{src/test/validation_tests.cpp\#L22-L65}{subsidy tests}.\par
+\noindent[2]\enspace BTQ Core, \href{https://github.com/btq-ag/btq-core/tree/22346318aa7761991c99c54e54f0b95f5097f3a9/formal}{formal artifact \id{22346318aa}}. \href{https://github.com/btq-ag/btq-core/blob/22346318aa7761991c99c54e54f0b95f5097f3a9/formal/Audit.lean}{Dependency audit and kernel replay}. \href{https://github.com/btq-ag/btq-core/pull/375}{Review record \#375}.\par
+\noindent[3]\enspace The Lean Language Reference. \href{https://lean-lang.org/doc/reference/latest/Elaboration-and-Compilation/}{Elaboration and compilation} and \href{https://lean-lang.org/doc/reference/latest/Axioms/}{Axioms}. \href{https://github.com/leanprover/lean4/tree/v4.19.0}{Lean 4.19.0 source}.\par
+
+}
+\end{document}
