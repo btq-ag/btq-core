@@ -10,7 +10,7 @@ W = max(1, sum(i × clamp(time[i] − time[i−1], −360, 360)))  for i = 1,…
 result = min(powLimit, floor(A × W / 626400))
 ```
 
-Use the [mainnet configuration](../../src/kernel/chainparams.cpp#L89-L102) and [window size](../../src/consensus/params.h#L157). Supply a valid chain with 145 consecutive unsigned 32-bit timestamps. The first belongs to the ancestor at height h − 144. The list contains the following 144 timestamps and decoded targets, oldest first. Assume valid ancestor lookup and target decoding with each target at most the mainnet limit. The encoder is arbitrary. Compact representation rounding, dispatch to LWMA and chain validity lie outside the theorem.
+Use the [mainnet configuration](../../src/kernel/chainparams.cpp#L89-L102) and [window size](../../src/consensus/params.h#L157). Supply a valid chain with 145 consecutive unsigned 32-bit timestamps. The first belongs to the ancestor at height h − 144. The list contains the following 144 timestamps and decoded targets, oldest first. Assume valid ancestor lookup and target decoding with each target at most the mainnet limit. The generic formula accepts any encoder. The word-level result below instantiates the unsigned compact encoding. Dispatch to LWMA and chain validity remain outside both claims.
 
 ## Arithmetic argument
 
@@ -20,3 +20,13 @@ Use the [mainnet configuration](../../src/kernel/chainparams.cpp#L89-L102) and [
 4. `widths` bounds the products used to recover the remainders by their minuends. It proves the two rescaling products and their final sum fit unsigned 256 bits and both scalar casts fit unsigned 32 bits. Only the mathematical specification multiplies A by W directly.
 
 Run `src/test/test_btq --run_test=pow_lwma_tests` for the [reference comparison](../../src/test/pow_lwma_tests.cpp#L207-L365). Lean fixtures use the identity encoder, checking heights 143/144, steady 60-second spacing, flat and falling times, both clamp endpoints, remainder carry and both saturation paths.
+
+## From signed samples to the encoded header
+
+The signed 64-bit recurrence in `time_exact` bounds each subtraction, clamped product and accumulated sum. `target_word` uses 256-bit division, remainder reconstruction, products and addition. `computed_eq` connects these steps to the 32-bit output. `compact_fields` and `compact_rounding` apply to every unsigned value below 2²⁵⁶. For exponent e, the value recovered from the compact field is the input rounded down to a multiple of 256^max(e−3,0). The unsigned codec models [GetCompact](../../src/arith_uint256.cpp#L218-L238). It does not validate arbitrary incoming fields.
+
+## Comparing 384 cases with compiled Core
+
+The fixture calls `LwmaGetNextWorkRequired` on six parent heights with 64 deterministic histories per height. Heights 0, 1 and 143 exercise the early return. Heights 144, 145 and 177 exercise complete windows, including nonzero offsets. The generating targets are checked to round-trip through Core's compact format before the comparison. The observable is the actual compact result.
+
+Run `python3 formal/compare.py Lwma` after building the test binary. See the [C++ cases](../compare/Lwma.cpp), [Lean cases](../compare/Lwma.lean), and [recorded transcript digest](../checks/Lwma.json).

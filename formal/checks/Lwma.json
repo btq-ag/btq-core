@@ -10,8 +10,22 @@
     "prefix_bounds",
     "time_width",
     "widths",
+    "spaced_sums",
     "constant_window",
-    "fixtures"
+    "fixtures",
+    "divParts_exact",
+    "sums_exact",
+    "average_word_exact",
+    "rescale_word_exact",
+    "target_word",
+    "byte_bound",
+    "leading_bound",
+    "compact_fields",
+    "compact_rounding",
+    "compact_error",
+    "term_exact",
+    "time_exact",
+    "computed_eq"
   ],
   "source": {
     "consensus/params.h": [
@@ -31,7 +45,22 @@
       "const arith_uint256 averageTarget = targetQuotientSum + targetRemainderSum / N;",
       "if (quotient > powLimit / weighted_solvetimes_u32) { nextTarget = powLimit; }",
       "nextTarget = quotient * weighted_solvetimes_u32; nextTarget += (remainder * weighted_solvetimes_u32) / k_uint;",
-      "if (nextTarget > powLimit) { nextTarget = powLimit; }"
+      "if (nextTarget > powLimit) { nextTarget = powLimit; }",
+      "const uint32_t weighted_solvetimes_u32{static_cast<uint32_t>(weightedSolvetimes)};",
+      "const arith_uint256 quotient = averageTarget / k_uint; const arith_uint256 remainder = averageTarget - quotient * static_cast<uint32_t>(k);",
+      "return nextTarget.GetCompact();"
+    ],
+    "arith_uint256.cpp": [
+      "int nSize = (bits() + 7) / 8;",
+      "nCompact = GetLow64() << 8 * (3 - nSize);",
+      "arith_uint256 bn = *this >> 8 * (nSize - 3);",
+      "if (nCompact & 0x00800000) { nCompact >>= 8; nSize++; }",
+      "nCompact |= nSize << 24;",
+      "int nSize = nCompact >> 24; uint32_t nWord = nCompact & 0x007fffff;"
     ]
+  },
+  "transcript": {
+    "rows": 384,
+    "sha256": "93f78cc49db878db9bd60f25876c2765e4dfc1f7c04183394ee46833f7b002a2"
   }
 }

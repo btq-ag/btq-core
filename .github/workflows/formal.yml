@@ -7,6 +7,8 @@ on:
       - '.github/workflows/formal.yml'
       - 'src/consensus/**'
       - 'src/primitives/**'
+      - 'src/arith_uint256.cpp'
+      - 'src/net.h'
       - 'src/chain.h'
       - 'src/coins.cpp'
       - 'src/deploymentstatus.h'
@@ -43,6 +45,8 @@ jobs:
         run: |
           grep -Fxq 'leanprover/lean4:v4.19.0' formal/lean-toolchain
           python3 formal/check.py
+      - name: Check Lean outputs against recorded Core transcripts
+        run: python3 formal/compare.py --lean-only
       - name: Typeset paper and lightpaper
         working-directory: ${{ runner.temp }}
         run: |
