@@ -1,0 +1,31 @@
+{
+  "theorems": [
+    "units",
+    "last_invalid",
+    "evaluate_iff",
+    "step_iff",
+    "fold_iff",
+    "sequence_iff",
+    "fixtures"
+  ],
+  "source": {
+    "primitives/transaction.h": [
+      "static const uint32_t SEQUENCE_LOCKTIME_DISABLE_FLAG = (1U << 31);",
+      "static const uint32_t SEQUENCE_LOCKTIME_TYPE_FLAG = (1 << 22);",
+      "static const uint32_t SEQUENCE_LOCKTIME_MASK = 0x0000ffff;",
+      "static const int SEQUENCE_LOCKTIME_GRANULARITY = 9;"
+    ],
+    "consensus/tx_verify.cpp": [
+      "bool fEnforceBIP68 = static_cast<uint32_t>(tx.nVersion) >= 2 && flags & LOCKTIME_VERIFY_SEQUENCE;",
+      "if (txin.nSequence & CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG)",
+      "if (txin.nSequence & CTxIn::SEQUENCE_LOCKTIME_TYPE_FLAG)",
+      "const int64_t nCoinTime{Assert(block.GetAncestor(std::max(nCoinHeight - 1, 0)))->GetMedianTimePast()};",
+      "nMinTime = std::max(nMinTime, nCoinTime + (int64_t)((txin.nSequence & CTxIn::SEQUENCE_LOCKTIME_MASK) << CTxIn::SEQUENCE_LOCKTIME_GRANULARITY) - 1);",
+      "nMinHeight = std::max(nMinHeight, nCoinHeight + (int)(txin.nSequence & CTxIn::SEQUENCE_LOCKTIME_MASK) - 1);",
+      "if (lockPair.first >= block.nHeight || lockPair.second >= nBlockTime)"
+    ],
+    "validation.cpp": [
+      "if (!SequenceLocks(tx, nLockTimeFlags, prevheights, *pindex))"
+    ]
+  }
+}
