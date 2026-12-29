@@ -1,4 +1,26 @@
-# BTQ-301 verification report · Block weight
+# BTQ consensus proofs in Lean 4
+
+Run `python3 formal/check.py` from the repository root with Python 3 and
+Lean 4.19.0 on PATH (or elan). See [proof modules](BTQ/Consensus) and
+[verification reports and LaTeX sources](reports). Each report identifies
+the model boundary, assumptions, source lines and comparison tests.
+No Lean dependency is needed for the node.
+
+The block weight proof is the original baseline. For an additional model
+`BTQ/Consensus/Name.lean`, add `checks/Name.json` listing the public theorem
+names under `BTQ.Name` and selected whitespace-normalized C++ fragments.
+Each fragment must appear once unless an explicit count is given. These text
+checks flag edits for review. They do not establish semantic equivalence.
+
+Lake builds the library including all submodules. The Python driver imports
+the additional modules and inserts their required theorem names into the audit
+in memory. Use the driver for the full audit. Running `Audit.lean` directly
+checks only the original block weight imports. The audit permits just
+`propext`, `Quot.sound` and `Classical.choice`, rejects project axioms, and
+replays safe, total project declarations in a fresh kernel environment over
+`Std`. Replay uses the same Lean kernel.
+
+## BTQ-301 verification report · Block weight
 
 **Result.** Every block size pair that fits the final weight budget passes the early stripped-size comparison. The converse fails. Lean 4.19.0 checked the result and its machine arithmetic. The node's production code is unchanged.
 
@@ -49,7 +71,7 @@ From the repository root with Python 3 and Lean 4.19.0 on PATH (or elan using [l
 python3 formal/check.py
 ```
 
-The script checks the C++ fragments, runs `lake build` with warnings treated as errors, then runs `lake env lean -DwarningAsError=true Audit.lean` from this directory. Expect `BTQ axiom audit and kernel replay passed`. Lean is optional for normal node builds.
+The script checks the C++ fragments, runs `lake build` with warnings treated as errors, then runs `lake env lean -DwarningAsError=true --stdin` from this directory. Expect `BTQ axiom audit and kernel replay passed`. Lean is optional for normal node builds.
 
 The following commands reproduce the targeted C++ and node checks in a clean checkout with the [Unix build prerequisites](../doc/build-unix.md). The local run used Ubuntu 24.04 x86-64, GCC 13.3 and Python 3.12.
 

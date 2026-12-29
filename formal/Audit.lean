@@ -31,13 +31,17 @@ run_cmd do
       let unexpected := deps.filter fun dep => !allowed.contains dep
       unless unexpected.isEmpty do
         throwError "{name} depends on unapproved axioms {unexpected}"
-      if info.isTheorem && name.getPrefix == `BTQ.BlockWeight then
+      if info.isTheorem && name.getPrefix.getPrefix == `BTQ then
         logInfo m!"{name} uses {deps}"
       decls := decls.insert name info
-  for name in #[``block_iff, ``machine_iff, ``no_false_rejection, ``fixtures] do
+  for name in #[``block_iff, ``machine_iff, ``no_false_rejection, ``fixtures
+      -- additional theorems
+    ] do
     unless (decls[name]?).any (·.isTheorem) do
       throwError "Missing theorem {name}"
   let base ← importModules #[{module := `Std}] {}
   let checked ← base.replay decls
-  unless checked.contains ``block_iff do throwError "Kernel replay failed"
+  for (name, info) in decls do
+    if info.isTheorem && !checked.contains name then
+      throwError "Missing theorem after kernel replay: {name}"
   logInfo "BTQ axiom audit and kernel replay passed"
