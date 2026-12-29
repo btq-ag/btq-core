@@ -32,6 +32,10 @@ FUZZ_TARGET(script_flags)
 
         unsigned int fuzzed_flags;
         ds >> fuzzed_flags;
+        // SCRIPT_VERIFY_DILITHIUM enables the Dilithium opcodes instead of adding a
+        // restriction, so changing it can legitimately change the result. Keep it
+        // as set in verify_flags and only vary the other flags.
+        fuzzed_flags &= ~static_cast<unsigned int>(SCRIPT_VERIFY_DILITHIUM);
 
         std::vector<CTxOut> spent_outputs;
         for (unsigned i = 0; i < tx.vin.size(); ++i) {
