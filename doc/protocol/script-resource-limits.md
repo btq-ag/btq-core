@@ -23,7 +23,8 @@ Witness scale factor and block weight are in
 | `MAX_BLOCK_SERIALIZED_SIZE` | 8000000, `src/consensus/consensus.h` | Issue #94 lists Bitcoin's 4000000. The comment says 8 MB and does not state the previous value. |
 | `MAX_BLOCK_WEIGHT` | 8000000, `src/consensus/consensus.h` | Issue #94 lists Bitcoin's 4000000. The comment says 8 MW and does not state the previous value. |
 | `WITNESS_SCALE_FACTOR` | 16, `src/consensus/consensus.h` | Issue #94 lists Bitcoin's 4. `src/consensus/validation.h` says the witness discount was restored at 16 and does not state the previous factor. |
-| `MAX_BLOCK_SIGOPS_COST` | 80000, `src/consensus/consensus.h` | Issue #94 lists Bitcoin's 80000, unchanged. This branch has no second, higher cap. |
+| `MAX_BLOCK_SIGOPS_COST` | 80000 (160000 from `nDilithiumLimitsHeight` via `MAX_BLOCK_SIGOPS_COST_DILITHIUM_LIMITS`), `src/consensus/consensus.h` | Issue #94 lists Bitcoin's 80000; PR #359 added the 160000 cap at height 1 on mainnet, signet, and regtest (unscheduled on public testnet). |
+| `VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED` | 2829 (`VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED_LEGACY` = 500 pre-`dilithium_limits`), `src/script/script.h` | Per-input validation-weight budget for Dilithium5 checks in P2MR leaves once `SCRIPT_VERIFY_DILITHIUM_LIMITS` is set (zero P2MR block sigops, analogous to BIP 342's 50 for Schnorr in tapscript; 20 * 2829 = 56580 <= depth-0 1-of-20 witness budget 56592). |
 | `MAX_OPCODE` | `OP_NOP10` (0xb9), `src/script/script.h` | Issue #94 lists a move to `OP_DILITHIUM_PUBKEY` (0xbf). See below. |
 | `MAX_STANDARD_P2WSH_STACK_ITEMS` | 100, `src/policy/policy.h` | Issue #94 lists Bitcoin's 100, unchanged. The definition comment does not state Bitcoin's value. |
 | `MAX_STANDARD_P2WSH_STACK_ITEM_SIZE` | `MAX_SCRIPT_ELEMENT_SIZE` (15000), `src/policy/policy.h` | Issue #94 lists Bitcoin's 80. The definition does not state 80. |
@@ -40,8 +41,24 @@ bytes, public key 2592 bytes.
 `MAX_SCRIPT_SIZE`'s comment says 100000 is for complex post-quantum multisig
 scripts: multiple Dilithium5 signatures and keys, plus overhead.
 
-The block sigop cap is `MAX_BLOCK_SIGOPS_COST` (80000). This branch does not
-raise it at a later height.
+The block sigop cap enforced by `ConnectBlock` is `MAX_BLOCK_SIGOPS_COST`
+(80000) before `nDilithiumLimitsHeight` and
+`MAX_BLOCK_SIGOPS_COST_DILITHIUM_LIMITS` (160000) from `nDilithiumLimitsHeight`
+onward (`Consensus::Params::MaxBlockSigOpsCost`, height 1 on
+mainnet/signet/regtest; hard-coded `INT_MAX` on public testnet
+`CTestNetParams`, as `v0.6.0-testnet` predates `DEPLOYMENT_DILITHIUM_LIMITS`).
+`CheckBlock` applies the 160000 ceiling at all heights. Once
+`SCRIPT_VERIFY_DILITHIUM_LIMITS` is set, P2MR leaves return `0` from
+`WitnessSigOps()` and are instead bounded per-input by
+`VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED` (2829, replacing the separate
+`VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED_LEGACY` = 500 constant).
+For mempool relay, `STANDARD_SCRIPT_VERIFY_FLAGS` (`src/policy/policy.h`)
+unconditionally includes `SCRIPT_VERIFY_DILITHIUM_LIMITS`, so standard relay
+always applies 2829 per Dilithium5 check and 0 P2MR block sigops on every
+network regardless of block activation height. `DILITHIUM_SIGOP_COST` (50 raw
+sigops; multiplied by `WITNESS_SCALE_FACTOR` = 16 in legacy and P2SH for 800
+sigop cost) continues to govern legacy, P2SH, witness-v0, and
+pre-`dilithium_limits` P2MR sigop accounting.
 
 ## Stack depth
 
