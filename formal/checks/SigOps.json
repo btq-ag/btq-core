@@ -5,7 +5,15 @@
     "cost_eq",
     "prefixes_iff",
     "block_iff",
-    "fixtures"
+    "fixtures",
+    "scale_word_exact",
+    "lower_bound",
+    "preliminary",
+    "checked_add",
+    "cost_encoded",
+    "headroom",
+    "word_check_eq",
+    "machine_iff"
   ],
   "source": {
     "consensus/tx_verify.cpp": [
@@ -23,7 +31,15 @@
       "static const int64_t MAX_BLOCK_SIGOPS_COST_DILITHIUM_LIMITS = 160000;"
     ],
     "validation.cpp": [
-      "nSigOpsCost += GetTransactionSigOpCost(tx, view, flags); if (nSigOpsCost > params.GetConsensus().MaxBlockSigOpsCost(pindex->nHeight))"
+      "nSigOpsCost += GetTransactionSigOpCost(tx, view, flags); if (nSigOpsCost > params.GetConsensus().MaxBlockSigOpsCost(pindex->nHeight))",
+      "unsigned int nSigOps = 0;",
+      "nSigOps += GetLegacySigOpCount(*tx);",
+      "if (nSigOps * WITNESS_SCALE_FACTOR > MAX_BLOCK_SIGOPS_COST_DILITHIUM_LIMITS)",
+      "int64_t nSigOpsCost = 0;"
     ]
+  },
+  "transcript": {
+    "rows": 234,
+    "sha256": "571b6f7ff33a7f5d3f9791a2be9d83b2f6a92819ba574d021b75abd43528afe7"
   }
 }
