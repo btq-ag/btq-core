@@ -79,7 +79,8 @@ static constexpr int64_t VALIDATION_WEIGHT_PER_DILITHIUM_SIGOP_PASSED_LEGACY{500
 // bench_btq's input-level rule ceil(ratio * 1.5) at 12 (Xeon E-2236) and 10
 // (Ryzen 9 5950X), both well under 50. Do not lower 50 without a written DoS
 // argument: these scripts are still counted before execution, and changing 50
-// would hard-fork chains with nDilithiumLimitsHeight unscheduled.
+// would hard-fork every chain because GetSigOpCount applies it to legacy,
+// P2SH, and witness-v0 scripts regardless of nDilithiumLimitsHeight.
 static constexpr unsigned int DILITHIUM_SIGOP_COST = 50;
 
 // How much weight budget is added to the witness size (Tapscript only, see BIP 342).
