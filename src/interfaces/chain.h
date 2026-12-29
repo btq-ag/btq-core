@@ -214,6 +214,12 @@ public:
         bool relay,
         std::string& err_string) = 0;
 
+    //! Validate transaction against the mempool without submitting or relaying it.
+    //! Return false if the transaction would be rejected or exceeds max_tx_fee.
+    virtual bool testMempoolAccept(const CTransactionRef& tx,
+        const CAmount& max_tx_fee,
+        std::string& err_string) = 0;
+
     //! Calculate mempool ancestor and descendant counts for the given transaction.
     virtual void getTransactionAncestry(const uint256& txid, size_t& ancestors, size_t& descendants, size_t* ancestorsize = nullptr, CAmount* ancestorfees = nullptr) = 0;
 
