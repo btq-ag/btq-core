@@ -646,14 +646,15 @@ public:
     {
         // Build + sign hold cs_wallet (per the AssertLockHeld contracts in the
         // shared module). Release the lock BEFORE the mempool dry-run so that
-        // any notifications dispatched from chain().broadcastTransaction (even
-        // with relay=false) can take their own wallet locks without
+        // chain().testMempoolAccept acquires cs_main without violating the
+        // cs_main -> cs_wallet lock order.
         // ordering risk.
         CMutableTransaction signed_tx;
         interfaces::WalletP2MRSpend out;
         {
             LOCK(m_wallet->cs_wallet);
-            auto unsigned_res = CreateP2MRSpend(*m_wallet, p2mr_id, to_dest, amount, fee);
+            const std::optional<CAmount> opt_fee = fee > 0 ? std::optional<CAmount>{fee} : std::nullopt;
+            auto unsigned_res = CreateP2MRSpend(*m_wallet, p2mr_id, to_dest, amount, opt_fee);
             if (!unsigned_res) return util::Error{util::ErrorString(unsigned_res)};
 
             auto signed_res = SignP2MRTransaction(*m_wallet, unsigned_res->tx, p2mr_id);

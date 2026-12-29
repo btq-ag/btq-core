@@ -32,7 +32,7 @@
 
 namespace {
 
-constexpr CAmount DEFAULT_P2MR_SPEND_FEE{1000}; // 0.00001 BTQ matches CLI default
+constexpr CAmount DEFAULT_P2MR_SPEND_FEE{0}; // 0 = auto-size fee based on selected inputs
 
 QString HexFromBytes(const std::vector<unsigned char>& bytes)
 {
@@ -362,7 +362,7 @@ void P2MRSpendDialog::buildLayout(const PlatformStyle* /*platform_style*/)
 
     m_fee_field = new BTQAmountField(this);
     m_fee_field->setValue(DEFAULT_P2MR_SPEND_FEE);
-    form->addRow(tr("Fee:"), m_fee_field);
+    form->addRow(tr("Fee (0 = auto):"), m_fee_field);
 
     layout->addLayout(form);
 

@@ -78,11 +78,13 @@ class P2MRRPCTest(BTQTestFramework):
         signed = wallet.signp2mrtransaction(spend["hex"], p2mr_id)
         assert signed["complete"]
 
-        self.log.info("Mempool dry-run + broadcast + mine")
+        self.log.info("Mempool dry-run (must not enter mempool) + broadcast + mine")
         accept = wallet.testp2mrtransaction(signed["hex"])
         assert accept[0]["allowed"], accept[0].get("reject-reason", "")
         txid = accept[0]["txid"]
+        assert txid not in node.getrawmempool(), "testp2mrtransaction must be a dry run and not submit to mempool"
         wallet.sendrawtransaction(signed["hex"])
+        assert txid in node.getrawmempool()
         self.generate(node, 1)
         tx = wallet.gettransaction(txid, True)
         assert tx["confirmations"] > 0
@@ -122,6 +124,46 @@ class P2MRRPCTest(BTQTestFramework):
         assert_equal(incomplete["complete"], False)
         rejected = wallet.testp2mrtransaction(incomplete["hex"])
         assert_equal(rejected[0]["allowed"], False)
+
+        self.log.info("testp2mrtransaction enforces max fee cap and does not submit to mempool (#365)")
+        high_fee_dest = wallet.getnewdilithiumaddress("rpc-p2mr-high-fee")
+        wallet.sendtoaddress(high_fee_dest["address"], Decimal("0.5"))
+        self.generate(node, 1)
+        high_fee_spend = wallet.createp2mrspend(high_fee_dest["p2mr_id"], destination, Decimal("0.1"), Decimal("0.2"))
+        high_fee_signed = wallet.signp2mrtransaction(high_fee_spend["hex"], high_fee_dest["p2mr_id"])
+        assert high_fee_signed["complete"]
+        high_fee_accept = wallet.testp2mrtransaction(high_fee_signed["hex"])
+        assert_equal(high_fee_accept[0]["allowed"], False)
+        assert_equal(high_fee_accept[0]["reject-reason"], "max-fee-exceeded")
+        assert high_fee_accept[0]["txid"] not in node.getrawmempool()
+
+        self.log.info("createp2mrspend auto-sizes fee for multi-input Dilithium5 spends and skips locked/immature coins (#369)")
+        multi_dest = wallet.getnewdilithiumaddress("rpc-p2mr-multi-input")
+        txid_a = wallet.sendtoaddress(multi_dest["address"], Decimal("0.1"))
+        txid_b = wallet.sendtoaddress(multi_dest["address"], Decimal("0.1"))
+        self.generate(node, 1)
+        # Lock txid_a and verify createp2mrspend skips it when spending 0.05 (must pick txid_b).
+        vout_a = next(i for i, o in enumerate(wallet.gettransaction(txid_a, True, True)["decoded"]["vout"]) if o["scriptPubKey"]["hex"] == multi_dest["scriptPubKey"])
+        assert wallet.lockunspent(False, [{"txid": txid_a, "vout": vout_a}])
+        spend_unlocked = wallet.createp2mrspend(multi_dest["p2mr_id"], destination, Decimal("0.05"))
+        assert all(inp["txid"] != txid_a for inp in spend_unlocked["inputs"]), "createp2mrspend selected a locked coin"
+        # Unlock txid_a so both inputs can be spent together without an explicit fee.
+        assert wallet.lockunspent(True, [{"txid": txid_a, "vout": vout_a}])
+        multi_spend = wallet.createp2mrspend(multi_dest["p2mr_id"], destination, Decimal("0.15"))
+        assert_equal(len(multi_spend["inputs"]), 2)
+        assert multi_spend["effective_fee"] > Decimal("0.00001"), f"expected auto-sized fee > 1000 sat, got {multi_spend['effective_fee']}"
+        multi_signed = wallet.signp2mrtransaction(multi_spend["hex"], multi_dest["p2mr_id"])
+        assert multi_signed["complete"]
+        multi_accept = wallet.testp2mrtransaction(multi_signed["hex"])
+        assert multi_accept[0]["allowed"], multi_accept[0].get("reject-reason", "")
+        assert multi_accept[0]["txid"] not in node.getrawmempool()
+        wallet.sendrawtransaction(multi_signed["hex"])
+        self.generate(node, 1)
+
+        # Immature coinbase paid directly to a P2MR address must not be selected.
+        immature_dest = wallet.getnewdilithiumaddress("rpc-p2mr-immature-cb")
+        self.generatetoaddress(node, 1, immature_dest["address"])
+        assert_raises_rpc_error(-6, "no spendable P2MR UTXO found", wallet.createp2mrspend, immature_dest["p2mr_id"], destination, Decimal("1.0"))
 
 
 if __name__ == "__main__":
