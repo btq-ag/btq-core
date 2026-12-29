@@ -17,6 +17,6 @@ Run `src/test/test_btq --run_test=transaction_tests` and `python3 test/functiona
 
 A real `CCoinsViewCache` holds subsets of three keys. `CheckTransaction` and `Consensus::CheckTxInputs` run on all ordered pairs of keys at five heights and with four coinbase masks. The fixture uses `SpendCoin` only on acceptance and compares all three remaining lookup results, including unchanged keys after a rejection.
 
-Run `python3 formal/compare.py Inputs` after building the test binary. See the [C++ cases](../compare/Inputs.cpp), [Lean cases](../compare/Inputs.lean), and [recorded transcript digest](../checks/Inputs.json).
+Run `python3 formal/compare.py Inputs` after building the test binary. See the [C++ cases](../compare/inputs.cpp), [Lean cases](../compare/Inputs.lean), and [recorded transcript digest](../checks/Inputs.json).
 
 Build the standalone preprint with `tectonic formal/reports/BTQ-303-inputs.tex`. The proof links refer to the preceding checked revision.

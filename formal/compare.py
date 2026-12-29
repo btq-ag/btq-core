@@ -55,16 +55,20 @@ def main():
             raise SystemExit("The C++ source trees differ.")
     cpp = {p.stem for p in VECTORS.glob("*.cpp")}
     lean = {p.stem for p in VECTORS.glob("*.lean")}
-    if not cpp or cpp != lean:
-        raise SystemExit(f"Missing comparison pairs: {sorted(cpp ^ lean)}")
-    models = sorted(set(args.models) or cpp)
-    if set(models) - cpp:
-        raise SystemExit(f"Available models: {sorted(cpp)}")
+    # Core requires lowercase C++ filenames. Keep Lean names for case IDs.
+    expected_cpp = {name.lower() for name in lean}
+    if len(expected_cpp) != len(lean):
+        raise SystemExit("Ambiguous model names after lowercasing")
+    if not cpp or cpp != expected_cpp:
+        raise SystemExit(f"Missing comparison pairs: {sorted(cpp ^ expected_cpp)}")
+    models = sorted(set(args.models) or lean)
+    if set(models) - lean:
+        raise SystemExit(f"Available models: {sorted(lean)}")
     run(["lake", "build"])
     with tempfile.TemporaryDirectory(prefix="btq-compare-") as tmp:
         if not args.lean_only:
             run(["make", "-s", "-C", str(src), "-f", "Makefile", "-f", str(HERE / "compare.mk"),
-                 f"VECTOR_DIR={VECTORS}", f"VECTOR_BUILD={tmp}", f"VECTOR_NAMES={' '.join(models)}",
+                 f"VECTOR_DIR={VECTORS}", f"VECTOR_BUILD={tmp}", f"VECTOR_NAMES={' '.join(m.lower() for m in models)}",
                  "btq-compare"])
         total = 0
         for name in models:
