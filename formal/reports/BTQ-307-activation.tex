@@ -1,0 +1,137 @@
+% Standalone source. Build with tectonic or two passes of XeLaTeX.
+\documentclass[12pt,a4paper]{article}
+\usepackage[margin=25mm,top=26mm,bottom=26mm,headheight=16pt,headsep=15pt,footskip=28pt]{geometry}
+\usepackage{amsmath,booktabs,tabularx,xcolor}
+\usepackage[unicode,colorlinks=true]{hyperref}
+\definecolor{ink}{HTML}{142E40}
+\definecolor{teal}{HTML}{006C61}
+\definecolor{soft}{HTML}{486375}
+\definecolor{mist}{HTML}{EDF5F4}
+\definecolor{line}{HTML}{A8C2C5}
+\hypersetup{linkcolor=teal,citecolor=teal,urlcolor=teal,
+ pdftitle={Activation and exceptions for BTQ Core’s Dilithium opcodes},pdfsubject={BTQ Core formal verification. Technical preprint 10.},
+ pdfkeywords={Lean 4, BTQ Core, consensus, formal verification, script flags, deployment, context, Dilithium, P2MR}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.7pt plus 0.4pt minus 0.4pt}
+\setlength{\emergencystretch}{1.4em}
+\setlength{\abovedisplayskip}{7pt}
+\setlength{\belowdisplayskip}{7pt}
+\renewcommand{\arraystretch}{1.18}
+\renewcommand{\baselinestretch}{1.14}
+\raggedbottom
+\makeatletter
+\def\ps@btq{\def\@oddhead{\vbox{\hbox to\textwidth{\footnotesize\ttfamily\color{teal}BTQ CORE\quad/\quad FORMAL VERIFICATION\hfil\color{soft}TECHNICAL PREPRINT\quad 10}\vskip5pt\color{line}\hrule height.5pt}}
+\def\@oddfoot{\vbox{\color{line}\hrule height.45pt\vskip6pt\hbox to\textwidth{\footnotesize\color{soft}Activation and interpreter contexts\hfil 29 December 2026\quad\textbar\quad\thepage}}}
+\let\@evenhead\@oddhead\let\@evenfoot\@oddfoot}
+\renewcommand\section{\@startsection{section}{1}{0pt}{-12pt plus -2pt minus -2pt}{4pt}{\color{ink}\fontsize{15}{17}\selectfont\bfseries}}
+\makeatother
+\pagestyle{btq}
+\newcommand{\lead}[1]{\par\textbf{\color{teal}#1}\enspace}
+\newcommand{\thm}[1]{\textcolor{teal}{\texttt{\small\detokenize{#1}}}}
+\newcommand{\id}[1]{\texttt{\small\detokenize{#1}}}
+\newcommand{\result}[2]{\par\smallskip\noindent\begingroup\setlength{\fboxsep}{10pt}\colorbox{mist}{\parbox{\dimexpr\linewidth-2\fboxsep}{\textbf{\color{teal}#1.}\enspace#2}}\endgroup\par\smallskip}
+\newcommand{\source}[2]{\href{https://github.com/btq-ag/btq-core/blob/34cc39dfd55702d0e847981f4f2ceed9167c9e11/#1}{#2}}
+\newcommand{\floor}[1]{\left\lfloor #1\right\rfloor}
+\newcommand{\headrow}[1]{\textbf{\color{teal}#1}}
+\newcommand{\smallcapline}[1]{\par\smallskip{\color{soft}\small #1\par}}
+\newcommand{\key}[1]{\textcolor{teal}{\textbf{#1}}}
+\begin{document}
+\color{ink}
+{\raggedright\fontsize{25}{28}\selectfont\bfseries Activation and exceptions for\\BTQ Core's Dilithium opcodes\par}
+\vspace{2pt}
+{\color{teal}\small\ttfamily BTQ-307\quad/\quad LEAN 4.19.0\quad/\quad 15 NAMED THEOREMS\par}
+\vspace{3pt}
+{\small\lead{Abstract.}An activation height alone is insufficient to describe a validator that can replace its flags with a block-specific exception. We characterize how three independently scheduled rules interact with an unconditional P2MR flag in BTQ Core. We then prove when each of four Dilithium opcodes reaches its first stack check. The model separates the local gate from entry into the interpreter and distinguishes the mainnet and default testnet configurations. The theorem is about control flow. It requires no signature or cryptographic correctness assumption.\par}
+\vspace{5pt}
+{\color{line}\hrule height.45pt}
+\section{Flags observed by the model}
+Write $h$ for the block height. Let $e$ be the Dilithium enable height, $p$ the P2MR-only height and $\ell$ the height for revised arithmetic limits. The implementation uses a 32-bit flag word. An optional exception replaces an initial subset of flags. Later deployment checks set further bits [1].
+
+For the four positions below, $b_j$ denotes the bit of the exception payload or zero in its absence. The initial flags and other deployments do not set these positions. Write $f_j$ for the final bit and use brackets for truth values.
+
+\result{Theorem 1 (flag projection)}{The scheduled bits are
+\[
+ \begin{array}{ll}
+ f_{21}=b_{21}\lor[h\ge e], & f_{22}=1,\\
+ f_{23}=b_{23}\lor[h\ge p], & f_{24}=b_{24}\lor[h\ge\ell].
+ \end{array}
+\]
+In particular, no exception can clear an already active bit. A pre-set bit in a hypothetical exception can make a height-only description inaccurate before activation.}
+
+Bit 21 enables the opcodes. Bit 22 selects P2MR verification. Bit 23 restricts the allowed context. Bit 24 changes accounting. The reviewed network settings are given on the next pages.
+\newpage
+\section{What the interpreter actually tests}
+The two single-signature opcodes and two multisignature opcodes use the same ordered checks. Denote P2MR tapscript by $P$ and Taproot tapscript by $T$. The local context predicate is
+\[
+  A(c)=
+  \begin{cases}
+      c=P & f_{23}=1,\\
+      c\ne T & f_{23}=0.
+  \end{cases}
+\]
+First reject a disallowed context. Next reject a disabled opcode. Otherwise proceed to the stack-size check. This order distinguishes the first two error classes even when both conditions fail.
+
+\result{Theorem 2 (first stack check)}{Assume the opcode is being evaluated, and let $\mathcal C$ contain legacy, version-zero witness, Taproot tapscript and P2MR tapscript contexts. Passing the interpreter context precondition and the local gate is equivalent to
+\[
+ c\in\mathcal C \ \land\ f_{21}=1\ \land\ A(c).
+\]}
+
+\lead{Proof of Theorem 1.}Projecting a bit through bitwise OR gives disjunction. Replacing the initial flags uses the exception bit when present. Subsequent masks outside the observed positions disappear under projection. The unconditional P2MR assignment forces bit 22. Case splitting on the activation comparisons gives \thm{projection}, \thm{word_projection} and \thm{limits_iff}.
+
+\lead{Proof of Theorem 2.}Reduce each opcode to the same ordered branch expression. Exhaust the enable and restriction bits and the finite set of contexts. This proves \thm{context_iff} for the local gate. Intersecting with the interpreter's admissible contexts yields \thm{dispatch_iff}. \thm{independent_gate} shows that switching bit 24 leaves this decision unchanged.
+
+A Taproot key spend is a separate context excluded by the interpreter assertion. Applying only the local predicate to that label would erroneously suggest a path through the switch before restriction.
+
+\lead{Order matters.}In a disallowed context with bit 21 clear, both the context and the enable predicates fail. A model recording only the final Boolean would miss a reversal of the checks. The executable evaluator also records the first error class.
+\newpage
+\section{Two network specializations}
+At the pinned revision, the mainnet parameters set $e=p=\ell=1$. The default testnet parameters set $e=1$ and $p=\ell=2^{31}-1$ [1]. A testnet option can override the restriction height. The default analysis below assumes that option is absent.
+
+\result{Corollary (positive mainnet heights)}{For every $h\ge1$ and every exception payload, the only context passing the modeled precondition and local gate is P2MR tapscript. The arithmetic-limits bit is also set.}
+
+This follows by substituting the three heights in Theorems 1 and 2. The two statements are \thm{mainnet} and \thm{mainnet_limits}. The latter is the premise used by the combined signature-cost proof.
+
+On default testnet, for $1\le h<2^{31}-1$ and no exception, the allowed set contains legacy, version-zero witness and P2MR tapscript. Both version-one contexts are excluded for different reasons. The key path never enters the interpreter switch. The script path fails the context predicate. These conclusions are \thm{default_testnet} and \thm{testnet_limits} for the gate and cost flag respectively.
+
+\lead{A counterexample to a stronger statement.}For $h=9$ and $e=p=10$, a synthetic payload with bit 21 set permits the legacy context to reach the stack test. Removing the payload yields a disabled result. The checked examples in \thm{distinctions} show why absence of pre-set bits matters. The reviewed exception map does not supply such a payload.
+
+The default testnet results therefore cannot establish that the mainnet-only restriction was exercised. This is a coverage difference already documented in the network parameters.
+\section{Comparison with compiled BTQ Core}
+On regtest at heights 0, 1 and 2, we used 16 projections of a synthetic exception and one absent entry. Four opcodes in four executable contexts produced $3\cdot17\cdot4\cdot4=816$ observations. An empty stack distinguishes the two gate errors from arrival at the stack check. We also compared bits 21 through 24.
+\smallcapline{The \href{https://github.com/btq-ag/btq-core/blob/312eccd1f3e32dc94b9ff35926dc944ac00de308/formal/compare/Activation.cpp}{C++ fixture} and \href{https://github.com/btq-ag/btq-core/blob/312eccd1f3e32dc94b9ff35926dc944ac00de308/formal/compare/Activation.lean}{Lean evaluator} agreed on 816 rows. These finite observations test the translation. The proofs quantify over the specified model inputs. After a native test build, run \id{python3 formal/compare.py Activation}.}
+\newpage
+\renewcommand{\baselinestretch}{1.08}\normalsize
+\section{A context matrix}
+\begin{tabularx}{\linewidth}{@{}Xcc@{}}
+\toprule
+\headrow{Context} & \headrow{Enabled, unrestricted} & \headrow{P2MR-only}\\
+\midrule
+Legacy & Stack check & Context error\\
+Witness v0 & Stack check & Context error\\
+Taproot key path & No dispatch & No dispatch\\
+Taproot script path & Context error & Context error\\
+P2MR tapscript & Stack check & Stack check\\
+\bottomrule
+\end{tabularx}
+\smallcapline{Table 1. Both columns assume the enable bit is set. The stack outcome is the next check, without any assertion of execution success.}
+
+The node's flag-exception and P2MR-only test suites passed locally. This model assumes the opcode is reached in an executing branch. It does not characterize skipped branches, relay policy, wallet behavior or verification of a supplied signature.
+\section{Reproduction and evidence}
+The executable model is in \href{https://github.com/btq-ag/btq-core/blob/312eccd1f3e32dc94b9ff35926dc944ac00de308/formal/BTQ/Consensus/Activation.lean}{\id{BTQ.Consensus.Activation}}.
+From a local clone of \href{https://github.com/btq-ag/btq-core}{btq-core}, use the pinned proof revision in a separate worktree.
+With Python 3 and Lean 4.19.0 available, run
+\begin{flushleft}
+\small\ttfamily
+git fetch origin 312eccd1f3e32dc94b9ff35926dc944ac00de308\\
+git worktree add -{}-detach ../btq-307 FETCH\_HEAD\\
+cd ../btq-307 \&\& python3 formal/check.py
+\end{flushleft}
+{\small All 15 named theorems in this module passed the audit. It rejects local axioms, checks dependencies against \id{propext}, \id{Quot.sound} and \id{Classical.choice}, and replays the safe, total declarations over \id{Std} in a fresh environment using the same Lean kernel. Source checks compare selected C++ fragments. They cannot establish end-to-end equivalence between a manual model and compiled code.\par}
+\section*{References and artifacts}
+{\small\setlength{\parskip}{3pt}
+\noindent[1]\enspace BTQ Core, revision \href{https://github.com/btq-ag/btq-core/tree/34cc39dfd55702d0e847981f4f2ceed9167c9e11}{\id{34cc39d}}. \source{src/validation.cpp\#L2123-L2168}{Flag construction}, \source{src/script/interpreter.cpp\#L470}{entry assertion}, \source{src/script/interpreter.cpp\#L1269-L1289}{single-signature gate}, \source{src/script/interpreter.cpp\#L1311-L1333}{multisignature gate}, \source{src/kernel/chainparams.cpp\#L95-L100}{mainnet} and \source{src/kernel/chainparams.cpp\#L198-L218}{testnet}.\par
+\noindent[2]\enspace BTQ Core, \href{https://github.com/btq-ag/btq-core/tree/312eccd1f3e32dc94b9ff35926dc944ac00de308/formal}{formal artifact \id{312eccd1f3}}. \href{https://github.com/btq-ag/btq-core/blob/312eccd1f3e32dc94b9ff35926dc944ac00de308/formal/Audit.lean}{Dependency audit and kernel replay}. \href{https://github.com/btq-ag/btq-core/pull/381}{Review record \#381}.\par
+\noindent[3]\enspace The Lean Language Reference. \href{https://lean-lang.org/doc/reference/latest/Elaboration-and-Compilation/}{Elaboration and compilation} and \href{https://lean-lang.org/doc/reference/latest/Axioms/}{Axioms}. \href{https://github.com/leanprover/lean4/tree/v4.19.0}{Lean 4.19.0 source}.\par
+
+}
+\end{document}
