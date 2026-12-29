@@ -1260,7 +1260,7 @@ util::Result<P2MRSpendUnsigned> CreateP2MRSpend(CWallet& wallet,
                                                 const std::string& p2mr_id,
                                                 const CTxDestination& to_dest,
                                                 CAmount send_amount,
-                                                CAmount fee,
+                                                std::optional<CAmount> fee,
                                                 const std::optional<CTxDestination>& change_dest)
 {
     AssertLockHeld(wallet.cs_wallet);
@@ -1270,37 +1270,66 @@ util::Result<P2MRSpendUnsigned> CreateP2MRSpend(CWallet& wallet,
     if (send_amount <= 0) {
         return util::Error{Untranslated("send amount must be positive")};
     }
-    if (fee < 0) {
-        return util::Error{Untranslated("fee must be non-negative")};
+    if (!MoneyRange(send_amount)) {
+        return util::Error{Untranslated("amount out of range")};
+    }
+    if (fee) {
+        if (*fee < 0) {
+            return util::Error{Untranslated("fee must be non-negative")};
+        }
+        if (!MoneyRange(*fee) || send_amount > MAX_MONEY - *fee) {
+            return util::Error{Untranslated("amount out of range")};
+        }
     }
 
     auto entry = GetP2MR(wallet, p2mr_id);
     if (!entry) return util::Error{Untranslated("unknown p2mr_id")};
 
     const CScript& target_spk = entry->script_pub_key;
-    if (!MoneyRange(send_amount) || !MoneyRange(fee) || send_amount > MAX_MONEY - fee) {
-        return util::Error{Untranslated("amount out of range")};
-    }
-    const CAmount target_amount = send_amount + fee;
+    const CTxOut change_prototype{0, target_spk};
+    const int64_t measured_input_vsize = CalculateMaximumSignedInputSize(change_prototype, &wallet, /*coin_control=*/nullptr);
+    // Conservative single-leaf Dilithium5 P2MR input size (~7,889 WU / 16 = 494 vB) when the
+    // leaf script cannot be sized statically (for example custom/external leaves).
+    static constexpr int64_t FALLBACK_P2MR_INPUT_VSIZE{494};
+    const int64_t est_input_vsize = measured_input_vsize > 0 ? measured_input_vsize : FALLBACK_P2MR_INPUT_VSIZE;
+    const CScript to_spk = GetScriptForDestination(to_dest);
+    const size_t to_out_size = GetSerializeSize(CTxOut{send_amount, to_spk}, PROTOCOL_VERSION);
+    const size_t change_out_size = GetSerializeSize(change_prototype, PROTOCOL_VERSION);
+    const CFeeRate auto_feerate = std::max({GetRequiredFeeRate(wallet),
+                                            wallet.chain().mempoolMinFee(),
+                                            GetMinimumFeeRate(wallet, CCoinControl{}, /*feeCalc=*/nullptr)});
+    const auto required_fee_for_inputs = [&](size_t num_inputs) -> CAmount {
+        if (fee) return *fee;
+        const size_t est_vsize = 11 + GetSizeOfCompactSize(num_inputs) + num_inputs * static_cast<size_t>(est_input_vsize) + to_out_size + change_out_size;
+        return std::max<CAmount>(1000, auto_feerate.GetFee(est_vsize));
+    };
 
     std::vector<std::pair<COutPoint, CAmount>> selected;
     CAmount input_amount{0};
+    CAmount selected_fee{required_fee_for_inputs(1)};
     for (const auto& [txid, wtx] : wallet.mapWallet) {
         if (!wtx.tx) continue;
         if (wallet.GetTxDepthInMainChain(wtx) <= 0) continue;
+        if (wallet.IsTxImmatureCoinBase(wtx)) continue;
         for (uint32_t n = 0; n < wtx.tx->vout.size(); ++n) {
             const CTxOut& txout = wtx.tx->vout[n];
             if (txout.scriptPubKey != target_spk) continue;
             const COutPoint outpoint{txid, n};
             if (wallet.IsSpent(outpoint)) continue;
+            if (wallet.IsLockedCoin(outpoint)) continue;
             selected.emplace_back(outpoint, txout.nValue);
             input_amount += txout.nValue;
-            if (input_amount >= target_amount) break;
+            selected_fee = required_fee_for_inputs(selected.size());
+            if (!MoneyRange(selected_fee) || send_amount > MAX_MONEY - selected_fee) {
+                return util::Error{Untranslated("amount out of range")};
+            }
+            if (input_amount >= send_amount + selected_fee) break;
         }
-        if (input_amount >= target_amount) break;
+        if (!selected.empty() && input_amount >= send_amount + selected_fee) break;
     }
     if (selected.empty()) return util::Error{Untranslated("no spendable P2MR UTXO found")};
 
+    const CAmount target_amount = send_amount + selected_fee;
     const CAmount change = input_amount - target_amount;
     if (change < 0) return util::Error{Untranslated("insufficient P2MR UTXO amount")};
 
@@ -1320,10 +1349,9 @@ util::Result<P2MRSpendUnsigned> CreateP2MRSpend(CWallet& wallet,
     // spent entry's own script stands in for the future change output: the
     // dust threshold only depends on the 34-byte scriptPubKey, and a fresh
     // single-leaf change spend costs at most what this entry's spend does.
-    const CTxOut change_prototype{0, target_spk};
     const CFeeRate discard_feerate = GetDiscardRate(wallet);
     CAmount min_viable_change = GetDustThreshold(change_prototype, discard_feerate);
-    const int64_t change_spend_size = CalculateMaximumSignedInputSize(change_prototype, &wallet, /*coin_control=*/nullptr);
+    const int64_t change_spend_size = measured_input_vsize;
     if (change_spend_size > 0) {
         min_viable_change = std::max(min_viable_change, discard_feerate.GetFee(change_spend_size) + 1);
     }
@@ -1434,8 +1462,8 @@ P2MRMempoolAccept TestP2MRTransaction(CWallet& wallet, const CMutableTransaction
 {
     CTransactionRef tx_ref = MakeTransactionRef(tx);
     std::string err_string;
-    const bool allowed = wallet.chain().broadcastTransaction(tx_ref, /*max_tx_fee=*/MAX_MONEY,
-                                                             /*relay=*/false, err_string);
+    const bool allowed = wallet.chain().testMempoolAccept(tx_ref, /*max_tx_fee=*/wallet.m_default_max_tx_fee,
+                                                          err_string);
 
     P2MRMempoolAccept out;
     out.txid = tx_ref->GetHash();
